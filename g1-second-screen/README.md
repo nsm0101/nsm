@@ -23,15 +23,24 @@ The demo video is 14 s long and filmed through the lens:
    the terminal is back on the glasses").
 3. A splash screen, "YOUR COMPUTER, ON YOUR GLASSES", and the panel switching off to a single dot.
 
-**What this means for the build:**
-- The demo sends **text, not screen pixels**. Rows of glyphs are drawn in the glasses' own font, and only the
-  rows that change are sent. That is why it stays sharp and fast.
-- The **phone is the relay**. It holds both arms over Bluetooth and the laptop's terminal session.
-- ScouterKit already does both. `go/examples/term` is a terminal from the PC. `examples/ssh` is an Android app
-  that keeps a mosh session and mirrors its terminal on the glasses. `go/examples/dashboard` is a status
-  screen that runs on the arms.
+**The app in the demo is Vox.** Vox is an Android app in prunewhip's ScouterKit fork, under
+[`examples/ssh` on the `phone-termux-screen` branch](https://github.com/prunewhip/scouter_kit/tree/phone-termux-screen/examples/ssh)
+(reviewed at commit `12b027fe4b912348e477befac297f424bcee5351`). Its **Preview** mode (Alt+D) is the tour in the
+video: phone screen, phone terminal, laptop screen, then laptop terminal, each opening with a full-screen title card.
 
-`host/second_screen.py` (a pixel mirror) is the fallback for GUI windows that have no text form.
+How Vox works:
+- **The phone is the hub.** One foreground service holds both arms over Bluetooth.
+- **Sources** are terminals (mosh/SSH to a laptop, or Termux on the phone itself), the phone's screen (Android
+  screen sharing), and a laptop's screen (the `vox-screen` helper over SSH sends grey PNG frames, about 5 fps).
+- **Switching** uses the TouchBar (left hold: next source), Alt+arrows on a Bluetooth keyboard, or a Quick
+  Settings tile. The display shows when you look up and hides when you look down.
+- **Extras:** a dashboard, voice commands, live captions, a trackpad pointer, and more. `AGENT_GUIDE.md` in the
+  fork lists every feature and the file it lives in.
+- **Limits:** screens are slideshows (5–30 fps), not video. It uses noticeable battery. It asks for many Android
+  permissions. Vox is **GPL-3.0**.
+
+`host/second_screen.py` in this folder is a simple PC-only pixel mirror. You can use it before you set up a phone,
+or on its own.
 
 ## Layout
 
@@ -121,36 +130,49 @@ Run these from `vendor/scouter_kit/g1_firmware/`:
     ```
 16. Repeat steps 10–15 for the **right** arm with `--side R`.
 
-### Phase 3: Run the second screen
-17. **Terminal mode** (what the demo shows). Run it on the laptop from `vendor/scouter_kit/go`. It needs Go 1.22+:
+### Phase 3: Install Vox on the phone (the demo's setup)
+17. **Try it with no risk first.** Install `scouter-phone-emulated-debug.apk` from the fork's
+    [`scouter-phone-latest` release](https://github.com/prunewhip/scouter_kit/releases/tag/scouter-phone-latest).
+    It has two emulated arms built in. Then install `scouter-phone.apk` (Android 12+), or build it yourself from
+    the fork's `examples/ssh` with `./gradlew assembleGlassesDebug`.
+18. **Pair the glasses.** With the glasses in the open case, pair each arm in Android's Bluetooth settings.
+    Then in Vox, go to Settings → Glasses → "Use the bonded glasses". This uses one of each arm's 3 bond
+    slots, so the PC from Phase 2 keeps its pairing.
+19. **Terminal on the phone.** In [Termux](https://termux.dev), download and run the fork's setup script:
     ```bash
-    go run ./examples/term
+    curl -fsSLO https://raw.githubusercontent.com/prunewhip/scouter_kit/phone-termux-screen/examples/ssh/termux/scouter.sh && bash scouter.sh
     ```
-    Anything you run in that shell, including `claude`, appears on both eyes as sharp text. Add
-    `go run ./examples/dashboard` for the status screen that appears when you tilt your head up.
+    Read `scouter.sh` before you run it. Then in Vox, choose Settings → Terminal server → "Termux on this phone".
+20. **Laptop terminal.** On the laptop, install `openssh-server`, `mosh` and `tmux`. In Vox, add the laptop as a
+    server with the command `tmux new -A -s main`. Run `claude` in that tmux session, and it shows on the glasses
+    as in the video.
+21. **Laptop screen.** Copy the fork's `examples/ssh/server/vox-screen` to `~/.local/bin/` on the laptop. It
+    needs X11 and GStreamer, which an Ubuntu desktop already has. Vox then lists the laptop's screen as a
+    source.
+22. **Allow permissions.** Grant Nearby devices and notifications, the "Vox keyboard shortcuts" accessibility
+    service for hotkeys, notification access for the dashboard, and screen sharing for the phone's screen.
+23. Press **Alt+D** (or tap **Preview on the glasses**) to play the demo tour.
 
-    **Pixel-mirror mode** (for GUI windows). Mirror the whole primary monitor:
-    ```bash
-    .venv/bin/python host/second_screen.py
-    ```
-    Or mirror one region, inverted for light-themed apps:
-    ```bash
-    .venv/bin/python host/second_screen.py --region 0,0,1280,800 --fps 8 --invert
-    ```
-18. Tune it:
-    - Black is see-through on the lenses, so use dark themes.
-    - `--gamma 2.2` brings out mid-tones.
-    - Text needs to be large: the virtual display is 740 × 471 with the default eye offset `dx=100, dy=9`.
+### Phase 3b: PC only, no phone
+- **Terminal:** run this from `vendor/scouter_kit/go`. It needs Go 1.22+ and was build-checked here:
+  ```bash
+  go run ./examples/term
+  ```
+- **Screen mirror:** mirror the whole primary monitor, or one region:
+  ```bash
+  .venv/bin/python host/second_screen.py
+  ```
+  ```bash
+  .venv/bin/python host/second_screen.py --region 0,0,1280,800 --fps 8 --invert
+  ```
+  Black is see-through on the lenses, so use dark themes. `--gamma 2.2` brings out mid-tones.
 
-### Phase 4: Planned upgrades
-- **Virtual monitor:** use a headless display (`xrandr --setmonitor`, a dummy plug, or a Wayland `wlr` virtual output) at 740×471, so the glasses become a real *extra* screen rather than a mirror.
-- **Lower latency:** switch from 16-level bitmaps to the 2-level `VIDEO` records from `go/examples/videoplay`. That is much less data, so frame rates can reach 30 fps.
-- **Head tracking:** use the IMU (`go/examples/cube`) to pan a larger virtual desktop as the head turns. Use the TouchBar to pause and recentre.
-- **Phone relay (the demo's architecture):** build `examples/ssh` (Android, GPL-3.0) so the phone holds both
-  arms and a mosh session to the laptop. Then add the demo's mode switcher: `PHONE // STATUS` and
-  `LAPTOP // TERMINAL` title cards, and a top bar with the clock and battery. You can switch modes with the
-  TouchBar or head tilt.
-- **Standalone apps:** VM programs that run on the glasses with no host, such as a clock or notifications (`python/examples/vmclock.py`, `notify.py`).
+### Phase 4: Make it your own
+- **Fork Vox** and keep only the sources and panels you use. The fork's `AGENT_GUIDE.md` has recipes for
+  adding a source, hotkey or panel. You could also have Claude Code read it and walk you through the setup.
+- **Extended desktop:** `VOX_DUAL=1` in `vox-screen` gives the glasses a monitor of their own above the
+  laptop's screen, rather than a mirror.
+- **Head tracking:** use the IMU (`go/examples/cube`) to pan a wider virtual desktop as your head turns.
 
 ### Undo: restore Even's firmware
 Run from `vendor/scouter_kit/g1_firmware/`:
@@ -163,5 +185,6 @@ python3 flash.py --ble NEW_LEFT_ADDR --side L restore 1.6.6
 Then do the same for the right arm. Remove both arms from `bluetoothctl` and pair the glasses with the Even app again.
 
 ## Licensing
-ScouterKit is MIT (`vendor/scouter_kit/LICENSE`), except `examples/ssh/`, which is GPL-3.0. Third-party
+ScouterKit is MIT (`vendor/scouter_kit/LICENSE`), except `examples/ssh/`, which is GPL-3.0. Vox (the
+prunewhip fork) is GPL-3.0. It is linked here, not copied, so this repo's other code stays under its own licence. Third-party
 notices are in `vendor/scouter_kit/third_party/`. Even's firmware binaries are never stored here.
