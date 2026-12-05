@@ -110,6 +110,6 @@ An App Store build must include those licence texts. You'll find them in `../ven
 3. **Voice:** on-device speech (SpeechAnalyzer) for dictating into the terminal and for live captions. Apple's on-device Foundation Models for summaries. This replaces Vox's bundled Parakeet, Whisper and llama.cpp, so the app stays small and runs on the Neural Engine.
 4. **Translation:** Apple's Translation framework for the captions.
 5. **Phone screen:** a ReplayKit broadcast extension that runs the Bluetooth link itself while broadcasting (it must stay under 50 MB), so no Mac is needed.
+6. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.
 7. **Faster scrolling:** spot a scroll on the laptop and send it as one `BLIT` move plus the new lines.
 8. **Sharpen when still:** show Live while things move, then switch to 16 greys after about 1 s with no change.
-6. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.
