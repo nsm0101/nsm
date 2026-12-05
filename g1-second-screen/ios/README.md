@@ -54,6 +54,8 @@ These counts were measured on emulated arms at 540 × 471 (one packet is up to 2
   The phone keeps at most one frame in flight and always sends the newest, so there is no lag build-up.
 - **Follow the mouse** (default): a 540 × 471 window at 1:1 around the mouse. It moves only when the mouse
   nears an edge, so the frames stay the same and cost nothing. Shrinking a whole 1080p desktop to the glasses makes text unreadable.
+- **Fit the whole desktop** (a Settings switch) shows everything at once, shrunk 3–5× on a typical laptop.
+  Good for seeing where windows are; for reading small text use Detail mode or Follow.
 - **Light themes** are inverted automatically (black is see-through on the G1).
 - Fast scrolling still costs a lot (about 2–3 fps). See the roadmap.
 

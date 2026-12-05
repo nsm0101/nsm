@@ -14,6 +14,9 @@ final class ScreenSource: GlassesSource, ObservableObject {
     @Published var live = true { didSet { restart() } }
     /// Empty: follow the mouse at 1:1. Otherwise a window's app or title, e.g. "iPhone Mirroring".
     @Published var window = "" { didSet { restart() } }
+    /// The whole desktop shrunk to fit (overrides window and follow). Small text is easier to read in Detail.
+    @Published var fit = false { didSet { restart() } }
+    private var view: String { fit ? "--whole" : window.isEmpty ? "--follow" : "--window " + shellQuote(window) }
     var fps: Int { live ? 20 : 4 }
 
     private var latest: CGImage?
@@ -32,7 +35,7 @@ final class ScreenSource: GlassesSource, ObservableObject {
             state = "connecting to \(s.host)…"
             do {
                 let client = try await SSHKeys.connect(s)
-                let cmd = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH g1-screen \(width) \(height) \(fps) \(window.isEmpty ? "--follow" : "--window " + shellQuote(window))"
+                let cmd = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH g1-screen \(width) \(height) \(fps) \(view)"
                 var png = PNGStream()
                 state = "\(s.host) screen"
                 for try await chunk in try await client.executeCommandStream(cmd) {

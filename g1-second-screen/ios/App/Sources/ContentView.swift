@@ -187,14 +187,16 @@ struct ScreenSettings: View {
                 Text("Detail").tag(false)
             }
             .pickerStyle(.segmented)
+            Toggle("Fit the whole desktop", isOn: $screen.fit)
             TextField("Window (empty: follow the mouse)", text: $window)
+                .disabled(screen.fit)
                 .textInputAutocapitalization(.never)
                 .onSubmit { screen.window = window }
                 .onAppear { window = screen.window }
         } header: {
             Text("Laptop screen")
         } footer: {
-            Text("Live is 1-bit at up to 20 fps; Detail is 16 greys at a few fps. Window \"iPhone Mirroring\" shows your iPhone through a Mac.")
+            Text("Live is 1-bit at up to 20 fps; Detail is 16 greys at a few fps. Window \"iPhone Mirroring\" shows your iPhone through a Mac. Fit shows everything at once, but small text is hard to read: Detail helps.")
         }
     }
 }

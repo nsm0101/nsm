@@ -6,7 +6,7 @@ skipped. macOS and Linux (X11).
 What to show (the glasses have 540 x 471 pixels: a whole 1080p desktop shrunk that small is unreadable):
   --follow            a window around the mouse that pans only when the mouse nears its edge (default)
   --window NAME       one window, by app or title (e.g. "iPhone Mirroring", "Terminal", "Code")
-  --whole             the whole screen, shrunk
+  --whole             the whole screen, shrunk to fit (iOS app: "Fit the whole desktop")
   --zoom Z            screen pixels per glasses pixel for --follow (1 = 1:1, sharpest; 1.5 shows more)
   --invert auto|on|off  black is see-through on the G1: auto inverts light screens (default)
 
