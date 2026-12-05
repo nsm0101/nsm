@@ -43,6 +43,7 @@ struct ContentView: View {
                 if glasses.lookUp { Stepper("Look-up angle: \(glasses.lookUpAngle)°", value: $glasses.lookUpAngle, in: 5...40) }
                 Toggle("Title cards when switching", isOn: $model.transitions)
             }
+            ScreenSettings(screen: model.screen)
             Section("Notes") {
                 NotesEditor(notes: model.notes)
             }
@@ -172,5 +173,28 @@ struct SettingsPanel: View {
         }
         .navigationTitle("Settings")
         .onAppear { draft = model.servers.first ?? Server() }
+    }
+}
+
+struct ScreenSettings: View {
+    @ObservedObject var screen: ScreenSource
+    @State private var window = ""
+
+    var body: some View {
+        Section {
+            Picker("Laptop screen", selection: $screen.live) {
+                Text("Live").tag(true)
+                Text("Detail").tag(false)
+            }
+            .pickerStyle(.segmented)
+            TextField("Window (empty: follow the mouse)", text: $window)
+                .textInputAutocapitalization(.never)
+                .onSubmit { screen.window = window }
+                .onAppear { window = screen.window }
+        } header: {
+            Text("Laptop screen")
+        } footer: {
+            Text("Live is 1-bit at up to 20 fps; Detail is 16 greys at a few fps. Window \"iPhone Mirroring\" shows your iPhone through a Mac.")
+        }
     }
 }

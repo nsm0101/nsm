@@ -28,16 +28,34 @@ It does the same job as the Android app **Vox** (prunewhip's fork, see `../READM
 | Drawing | GPL-3.0 C++ programs that run on the glasses | Screens are drawn on the phone with CoreGraphics. The core uploads only the pixels that changed, and the newest frame always replaces the one waiting, so the glasses never lag behind. No GPL code is used, so the app can go on the App Store. |
 | Visible area | Terminal sized to the area both eyes see | Everything is drawn only in the area both eyes see (540 × 471), so the two eyes always agree |
 | Hiding | Panel off, picture resent | The picture stays in the glasses' memory. Showing it again costs one draw command, not a new upload. |
-| Laptop screen | `vox-screen`: X11 only | `server/g1-screen`: **macOS and Linux**. Frames that haven't changed aren't sent, and the laptop sizes the image so nothing is scaled twice. |
+| Laptop screen | `vox-screen`: X11 only, about 5 fps | `server/g1-screen`: **macOS and Linux**. **Live** mode uses the firmware's video codec (see below), and the view follows the mouse 1:1 so text stays sharp. Unchanged frames aren't sent. |
 | Automation | Accessibility hotkeys | **App Intents**: Shortcuts, Siri, Focus and personal automations (such as "when I arrive at the hospital, show my schedule") |
 | Security | SSH key in the Android keystore | Ed25519 key in the Keychain (this device only). Host keys are trusted on first use, and a changed key is refused. |
 | Reconnecting | Backoff 3, 5, 8, 12, 20, then 30 s | The same backoff, plus iOS Bluetooth state restoration |
 
 ### What iOS doesn't allow (and what to use instead)
 - **No Termux** on iOS. The terminal needs a computer: laptop, home server or cloud VM. An a-Shell or iSH bridge is possible later.
-- **No mirroring of the phone's own screen** for now. It would need a ReplayKit broadcast extension, which only runs while you're recording the screen. It's on the roadmap.
+- **No direct mirroring of the phone's own screen** yet. Use a Mac instead: open **iPhone Mirroring** (macOS 15+) or AirPlay the iPhone to the Mac (AirPlay Receiver), then in Settings set the laptop screen's Window to `iPhone Mirroring`. A native ReplayKit version is on the roadmap.
 - **No reading other apps' notifications.** Use Shortcuts automations with *Show on Glasses* instead.
 - **Hardware keyboard hotkeys** only work while the app is in the foreground. The TouchBar works all the time.
+
+## Laptop screen: speed
+
+The link carries about 10–13 KB/s per arm, so what limits speed is how many bytes each frame needs.
+These counts were measured on emulated arms at 540 × 471 (one packet is up to 244 bytes):
+
+| Mode | Packets per frame | Speed |
+|---|---|---|
+| Old: 16 greys with dithering (what Vox does) | 170–530 | 0.1–0.3 fps |
+| **Detail:** 16 greys, no dithering | 2–276 | 1–5 fps for text |
+| **Live:** 1-bit, firmware video codec (`sk_g1_video`) | 1–22 | **15–30 fps** for typing, cursor and windows |
+
+- **Live** sends only what changed, range-coded against the previous frame on the glasses.
+  The phone keeps at most one frame in flight and always sends the newest, so there is no lag build-up.
+- **Follow the mouse** (default): a 540 × 471 window at 1:1 around the mouse. It moves only when the mouse
+  nears an edge, so the frames stay the same and cost nothing. Shrinking a whole 1080p desktop to the glasses makes text unreadable.
+- **Light themes** are inverted automatically (black is see-through on the G1).
+- Fast scrolling still costs a lot (about 2–3 fps). See the roadmap.
 
 ## Build and run (on a Mac)
 
@@ -61,7 +79,8 @@ It does the same job as the Android app **Vox** (prunewhip's fork, see `../READM
      ```bash
      pip3 install --user mss pillow && install -m 755 server/g1-screen ~/.local/bin/
      ```
-     On macOS, also give `sshd-keygen-wrapper` Screen Recording permission.
+     On macOS, also run `pip3 install --user pyobjc-framework-Quartz` (for the mouse and windows) and give
+     `sshd-keygen-wrapper` Screen Recording permission. On Linux, install `xdotool`.
 6. Check the bridge on any Mac or Linux machine:
    ```bash
    Tests/run.sh
@@ -90,5 +109,7 @@ An App Store build must include those licence texts. You'll find them in `../ven
 2. **Live Activity:** the current screen, the code timer and the battery on the Lock Screen and in the Dynamic Island.
 3. **Voice:** on-device speech (SpeechAnalyzer) for dictating into the terminal and for live captions. Apple's on-device Foundation Models for summaries. This replaces Vox's bundled Parakeet, Whisper and llama.cpp, so the app stays small and runs on the Neural Engine.
 4. **Translation:** Apple's Translation framework for the captions.
-5. **Phone screen:** a ReplayKit broadcast extension that sends frames to the app through an App Group.
+5. **Phone screen:** a ReplayKit broadcast extension that runs the Bluetooth link itself while broadcasting (it must stay under 50 MB), so no Mac is needed.
+7. **Faster scrolling:** spot a scroll on the laptop and send it as one `BLIT` move plus the new lines.
+8. **Sharpen when still:** show Live while things move, then switch to 16 greys after about 1 s with no change.
 6. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.

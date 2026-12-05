@@ -94,7 +94,7 @@ final class AppModel: ObservableObject {
                 glasses.show(c.frame())
             } else {
                 source.draw(c)
-                glasses.show(c.frame(dither: kind == .screen))
+                if kind == .screen && screen.live { glasses.showLive(c.frame()) } else { glasses.show(c.frame()) }
             }
         }
     }

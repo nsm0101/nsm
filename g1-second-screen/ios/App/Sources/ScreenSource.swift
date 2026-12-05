@@ -10,8 +10,11 @@ final class ScreenSource: GlassesSource, ObservableObject {
     let title = "LAPTOP // SCREEN"
     var changed: (() -> Void)?
     @Published private(set) var state = "not connected"
-    var fps = 5
-    var invert = false
+    /// Live: 1-bit through the firmware's video codec, 15-30 fps. Detail: 16 greys, about 1-5 fps.
+    @Published var live = true { didSet { restart() } }
+    /// Empty: follow the mouse at 1:1. Otherwise a window's app or title, e.g. "iPhone Mirroring".
+    @Published var window = "" { didSet { restart() } }
+    var fps: Int { live ? 20 : 4 }
 
     private var latest: CGImage?
     private var session: Task<Void, Never>?
@@ -19,7 +22,9 @@ final class ScreenSource: GlassesSource, ObservableObject {
 
     init(width: Int, height: Int) { self.width = width; self.height = height }
 
-    func connect(_ s: Server) { session?.cancel(); session = Task { await run(s) } }
+    private var server: Server?
+    func connect(_ s: Server) { server = s; session?.cancel(); session = Task { await run(s) } }
+    private func restart() { if session != nil, let s = server { connect(s) } }
     func deactivate() { session?.cancel(); session = nil; state = "paused" }
 
     private func run(_ s: Server) async {
@@ -27,7 +32,7 @@ final class ScreenSource: GlassesSource, ObservableObject {
             state = "connecting to \(s.host)…"
             do {
                 let client = try await SSHKeys.connect(s)
-                let cmd = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH g1-screen \(width) \(height) \(fps)\(invert ? " --invert" : "")"
+                let cmd = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH g1-screen \(width) \(height) \(fps) \(window.isEmpty ? "--follow" : "--window " + shellQuote(window))"
                 var png = PNGStream()
                 state = "\(s.host) screen"
                 for try await chunk in try await client.executeCommandStream(cmd) {
@@ -73,3 +78,5 @@ struct PNGStream {
         return nil
     }
 }
+
+private func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }

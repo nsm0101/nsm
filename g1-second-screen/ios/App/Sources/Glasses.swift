@@ -25,12 +25,23 @@ final class GlassesEngine: @unchecked Sendable {
     private let link = GlassesLink()
     private let queue = DispatchQueue(label: "g1.engine", qos: .userInitiated)
     private let lock = NSLock()
-    private var waiting: GrayFrame?   // lock
+    private enum Job { case grey(GrayFrame), live(GrayFrame) }
+    private var waiting: Job?         // lock
     private var busy = false          // lock
     private var running = false       // lock
     private var screen: OpaquePointer?  // queue: the bitmap on the arms (same address on both)
     private var visible = true          // queue
     private var last: GrayFrame?        // queue
+    private var live: Live?             // queue: live video in progress
+    private var lastLive: GrayFrame?    // queue
+
+    /// Live video (VM.md §3.7): a 1-bpp bitmap on the arms that the firmware's VIDEO decoder updates
+    /// from compressed records, plus the decoder's state and a buffer for one record.
+    private struct Live {
+        let base: UInt32, bitmap: UInt32, state: UInt32, buf: UInt32, stride: Int
+        let encoder: OpaquePointer
+    }
+    static let recordMax = 24_576
 
     init(dx: Int = 100, dy: Int = 9) { self.dx = dx; self.dy = dy }
 
@@ -53,15 +64,23 @@ final class GlassesEngine: @unchecked Sendable {
 
     func stop() {
         lock.withLock { running = false }
+        queue.async { if let l = self.live { sk_g1_video_encoder_free(l.encoder); self.live = nil } }
         // Let the event listeners leave sk_g1_next_event (500 ms timeout) before the core goes away.
         queue.asyncAfter(deadline: .now() + 0.6) { self.screen = nil; skios_deinit() }
     }
 
     func forgetGlasses() { stop(); link.forget() }
 
-    func show(_ frame: GrayFrame) {
+    /// 16 levels, only changed pixels sent: for text and still pictures.
+    func show(_ frame: GrayFrame) { enqueue(.grey(frame)) }
+
+    /// 1 bit per pixel through the firmware's video codec: 10 to 100 times fewer bytes than `show`,
+    /// for screens that move. Pixels at or above `threshold` light up.
+    func showLive(_ frame: GrayFrame) { enqueue(.live(frame)) }
+
+    private func enqueue(_ job: Job) {
         let start: Bool = lock.withLock {
-            waiting = frame
+            waiting = job
             defer { busy = true }
             return !busy
         }
@@ -74,7 +93,9 @@ final class GlassesEngine: @unchecked Sendable {
         queue.async {
             guard on != self.visible else { return }
             self.visible = on
-            guard self.isRunning, let screen = self.screen else { return }
+            guard self.isRunning else { return }
+            if self.live != nil, let last = self.lastLive { self.drawLive(last); return }
+            guard let screen = self.screen else { return }
             sk_clear()
             if on { sk_draw(screen, Int32(self.dx), 0) }
             sk_flush()
@@ -115,19 +136,23 @@ final class GlassesEngine: @unchecked Sendable {
 
     private func drain() {
         while true {
-            let next: GrayFrame? = lock.withLock {
+            let next: Job? = lock.withLock {
                 defer { waiting = nil }
                 if waiting == nil { busy = false }
                 return waiting
             }
-            guard let next else { return }
-            draw(next)
+            switch next {
+            case nil: return
+            case .grey(let f): draw(f)
+            case .live(let f): drawLive(f)
+            }
         }
     }
 
     private func draw(_ f: GrayFrame) {
         last = f
         guard isRunning, f.width == width, f.height == height else { return }
+        stopLive()
         if screen == nil { screen = sk_create_bitmap(Int32(f.width), Int32(f.height)) }
         guard let screen else { return }
         f.pixels.withUnsafeBufferPointer {   // only the pixels that changed go over the air
@@ -137,6 +162,79 @@ final class GlassesEngine: @unchecked Sendable {
         sk_clear()
         if visible { sk_draw(screen, Int32(dx), 0) }
         sk_flush()  // returns once the previous update is shown: natural back-pressure
+    }
+
+    /// Sends a frame as one VIDEO record per arm, once both arms' queues are empty: a newer frame that
+    /// arrives meanwhile replaces this one, so what shows is never older than one frame.
+    private func drawLive(_ f: GrayFrame) {
+        guard isRunning, f.width == width, f.height == height else { return }
+        lastLive = f
+        if live == nil { startLive() }
+        guard let l = live else { return draw(f) }  // no arena room: fall back to 16 levels
+        let deadline = Date().addingTimeInterval(2)
+        while linkBusy() {
+            if lock.withLock({ waiting != nil }) || Date() > deadline { return }  // superseded, or stuck
+            Thread.sleep(forTimeInterval: 0.008)
+        }
+        var bits = [UInt8](repeating: 0, count: width * height)
+        if visible { for i in bits.indices where f.pixels[i] >= 128 { bits[i] = 1 } }
+        var n = 0
+        guard let rec = bits.withUnsafeBufferPointer({
+            sk_g1_video_encode(l.encoder, $0.baseAddress, 0, Self.recordMax, &n)
+        }) else { return }  // too big for one record: wait for the next frame
+        send(rec, n, l)
+    }
+
+    private func send(_ rec: UnsafePointer<UInt8>, _ n: Int, _ l: Live) {
+        // The area both eyes see: left panel from column dx, right panel from row dy.
+        for (arm, x, y) in [(Int32(0), Int32(dx), Int32(0)), (Int32(1), Int32(0), Int32(dy))] {
+            sk_g1_write_arena(arm, l.buf, rec, n)
+            sk_g1_video(arm, l.bitmap, UInt32(l.stride), UInt32(width), UInt32(height), x, y, 15, l.buf, UInt32(n), l.state)
+        }
+    }
+
+    private func linkBusy() -> Bool {
+        (0..<2).contains { arm in
+            var st = sk_g1_state()
+            sk_g1_get_state(Int32(arm), &st)
+            return st.present != 0 && st.connected != 0 && st.queued > 0
+        }
+    }
+
+    private func startLive() {
+        // Take the 16-level picture off the panels and give its arena memory to the video.
+        sk_clear()
+        sk_flush()
+        if let screen { sk_unload_bitmap(screen); self.screen = nil }
+        let stride = ((width + 7) / 8 + 3) & ~3, bitmapBytes = stride * height
+        let stateBytes = Int(sk_g1_video_state())
+        let base = sk_g1_alloc(UInt32(bitmapBytes + stateBytes + Self.recordMax))
+        guard base >= 0, let encoder = sk_g1_video_encoder_new(Int32(width), Int32(height)) else { return }
+        let b = UInt32(base)
+        // The decoder needs a zeroed bitmap: PackBits runs of 128 zeros, a few hundred bytes on the air.
+        var runs: [UInt8] = []
+        var left = bitmapBytes
+        while left > 0 {
+            let k = min(left, 128)
+            runs += k == 1 ? [0, 0] : [UInt8(bitPattern: Int8(1 - k)), 0]
+            left -= k
+        }
+        for arm in Int32(0)..<2 { sk_g1_write_arena_rle(arm, b, UInt16(bitmapBytes), runs, runs.count) }
+        live = Live(base: b, bitmap: b, state: b + UInt32(bitmapBytes), buf: b + UInt32(bitmapBytes + stateBytes),
+                    stride: stride, encoder: encoder)
+    }
+
+    /// Clears the video's rows from the panels and frees its memory.
+    private func stopLive() {
+        guard let l = live else { return }
+        live = nil
+        let zeros = [UInt8](repeating: 0, count: width * height)
+        var n = 0
+        if let rec = zeros.withUnsafeBufferPointer({ sk_g1_video_encode(l.encoder, $0.baseAddress, 0, Self.recordMax, &n) }) {
+            send(rec, n, l)
+        }
+        sk_g1_video_encoder_free(l.encoder)
+        sk_g1_free(l.base)
     }
 
     private func listen(_ arm: Int) {
@@ -196,6 +294,8 @@ final class Glasses: ObservableObject {
     }
 
     func show(_ frame: GrayFrame) { engine.show(frame) }
+    /// Fast 1-bit path for moving screens: only the changed pixels, range-coded on the glasses.
+    func showLive(_ frame: GrayFrame) { engine.showLive(frame) }
 
     /// Forget the paired arms (to use another pair).
     func forget() { disconnect(); engine.forgetGlasses() }

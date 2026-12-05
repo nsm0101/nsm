@@ -1,16 +1,92 @@
 #!/usr/bin/env python3
-"""g1-screen WIDTH HEIGHT FPS [--invert] [--monitor N]: this computer's screen as a stream of grey PNGs on
-stdout, each fitted inside WIDTH x HEIGHT, at most FPS a second, for the G1 Second Screen iOS app over SSH.
-Unchanged frames are skipped. macOS and Linux (X11) via mss; needs: pip install --user mss pillow
-(on macOS, give the terminal / sshd Screen Recording permission). Install: copy to ~/.local/bin, chmod +x."""
+"""g1-screen WIDTH HEIGHT FPS [options]: part of this computer's screen as a stream of grey PNGs on stdout,
+WIDTH x HEIGHT each, at most FPS a second, for the G1 Second Screen iOS app over SSH. Unchanged frames are
+skipped. macOS and Linux (X11).
+
+What to show (the glasses have 540 x 471 pixels: a whole 1080p desktop shrunk that small is unreadable):
+  --follow            a window around the mouse that pans only when the mouse nears its edge (default)
+  --window NAME       one window, by app or title (e.g. "iPhone Mirroring", "Terminal", "Code")
+  --whole             the whole screen, shrunk
+  --zoom Z            screen pixels per glasses pixel for --follow (1 = 1:1, sharpest; 1.5 shows more)
+  --invert auto|on|off  black is see-through on the G1: auto inverts light screens (default)
+
+Needs: pip install --user mss pillow; on macOS also pyobjc-framework-Quartz (mouse, windows) and Screen
+Recording permission for sshd; on Linux xdotool. Install: copy to ~/.local/bin, chmod +x."""
 import argparse
 import hashlib
 import io
+import subprocess
 import sys
 import time
 
 import mss
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageStat
+
+try:
+    import Quartz  # macOS
+except ImportError:
+    Quartz = None
+
+
+def mouse():
+    """The mouse in screen coordinates (points on macOS), or None."""
+    if Quartz:
+        p = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        return p.x, p.y
+    try:
+        out = subprocess.run(["xdotool", "getmouselocation", "--shell"], capture_output=True, text=True, timeout=0.3).stdout
+        d = dict(line.split("=", 1) for line in out.split())
+        return int(d["X"]), int(d["Y"])
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def window(name):
+    """(left, top, width, height) of the first visible window whose app or title contains name."""
+    name = name.lower()
+    if Quartz:
+        opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+        for w in Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []:
+            label = f"{w.get('kCGWindowOwnerName', '')} {w.get('kCGWindowName', '')}".lower()
+            b = w.get("kCGWindowBounds", {})
+            if name in label and b.get("Width", 0) > 50:
+                return int(b["X"]), int(b["Y"]), int(b["Width"]), int(b["Height"])
+        return None
+    try:
+        ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], capture_output=True, text=True,
+                             timeout=0.5).stdout.split()
+        if ids:
+            out = subprocess.run(["xdotool", "getwindowgeometry", "--shell", ids[0]], capture_output=True, text=True,
+                                 timeout=0.5).stdout
+            d = dict(line.split("=", 1) for line in out.split())
+            return int(d["X"]), int(d["Y"]), int(d["WIDTH"]), int(d["HEIGHT"])
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+class Follow:
+    """A view box that stays still while the mouse moves inside its middle 60%, so frames stay the same and
+    cost nothing to send, and pans just enough when the mouse leaves it."""
+
+    def __init__(self, mon, w, h):
+        self.mon, self.w, self.h = mon, w, h
+        self.x, self.y = mon["left"], mon["top"]
+
+    def box(self, m):
+        if m:
+            mx, my = m
+            for axis, size, pos in (("x", self.w, mx), ("y", self.h, my)):
+                lo = getattr(self, axis) + size * 0.2
+                hi = getattr(self, axis) + size * 0.8
+                if pos < lo:
+                    setattr(self, axis, getattr(self, axis) - (lo - pos))
+                elif pos > hi:
+                    setattr(self, axis, getattr(self, axis) + (pos - hi))
+        mon = self.mon
+        self.x = min(max(self.x, mon["left"]), mon["left"] + mon["width"] - self.w)
+        self.y = min(max(self.y, mon["top"]), mon["top"] + mon["height"] - self.h)
+        return {"left": int(self.x), "top": int(self.y), "width": int(self.w), "height": int(self.h)}
 
 
 def main() -> int:
@@ -18,24 +94,39 @@ def main() -> int:
     p.add_argument("width", type=int)
     p.add_argument("height", type=int)
     p.add_argument("fps", type=float)
-    p.add_argument("--invert", action="store_true", help="for light themes: black is see-through on the G1")
+    view = p.add_mutually_exclusive_group()
+    view.add_argument("--follow", action="store_true")
+    view.add_argument("--window")
+    view.add_argument("--whole", action="store_true")
+    p.add_argument("--zoom", type=float, default=1.0)
+    p.add_argument("--invert", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--monitor", type=int, default=1)
     a = p.parse_args()
     out, last, period = sys.stdout.buffer, b"", 1 / max(a.fps, 0.1)
     with (getattr(mss, "MSS", None) or mss.mss)() as shot:
-        box = shot.monitors[a.monitor]
+        mon = shot.monitors[a.monitor]
+        probe = shot.grab({"left": mon["left"], "top": mon["top"], "width": 64, "height": 64})
+        scale = probe.size[0] / 64  # screen pixels per screen coordinate (2 on a Retina Mac)
+        follow = Follow(mon, min(mon["width"], a.width * a.zoom / scale), min(mon["height"], a.height * a.zoom / scale))
         while True:
             start = time.monotonic()
+            if a.whole:
+                box = mon
+            elif a.window:
+                w = window(a.window)
+                box = {"left": w[0], "top": w[1], "width": w[2], "height": w[3]} if w else mon
+            else:
+                box = follow.box(mouse())
             g = shot.grab(box)
             img = Image.frombytes("RGB", g.size, g.rgb).convert("L")
-            if a.invert:
+            if a.invert == "on" or (a.invert == "auto" and ImageStat.Stat(img).mean[0] > 128):
                 img = ImageOps.invert(img)
             img.thumbnail((a.width, a.height), Image.Resampling.LANCZOS)
             digest = hashlib.blake2b(img.tobytes(), digest_size=16).digest()
             if digest != last:
                 last = digest
                 buf = io.BytesIO()
-                img.save(buf, "PNG", optimize=False, compress_level=1)
+                img.save(buf, "PNG", compress_level=1)
                 try:
                     out.write(buf.getvalue())
                     out.flush()
