@@ -27,7 +27,7 @@ final class GlassesEngine: @unchecked Sendable {
     private let link = GlassesLink()
     private let queue = DispatchQueue(label: "g1.engine", qos: .userInitiated)
     private let lock = NSLock()
-    private enum Job { case grey(GrayFrame), live(GrayFrame), sharpen(GrayFrame, Int) }
+    private enum Job { case grey(GrayFrame), live(GrayFrame) }
     private var waiting: Job?         // lock
     private var busy = false          // lock
     private var running = false       // lock
@@ -36,7 +36,12 @@ final class GlassesEngine: @unchecked Sendable {
     private var last: GrayFrame?        // queue
     private var live: Live?             // queue: live video in progress
     private var lastLive: GrayFrame?    // queue
-    private var liveGeneration = 0      // queue: bumped by every live frame, so a stale sharpen is skipped
+    private var lastBits: [UInt8] = []  // queue: the last live frame sent, 1 byte a pixel
+    private var movedAt = Date.distantPast  // queue: the last live frame that changed more than a cursor blink
+    private var sharpenPending = false  // queue
+    private var sharpened: GrayFrame?   // queue: the live frame last redrawn in 16 levels
+    /// Changes smaller than this (a blinking cursor, a typed letter) don't count as movement.
+    static let movement = 400
     /// Live frames that stop changing are redrawn in 16 levels after this many seconds (nil: never).
     private var sharpenAfter: TimeInterval? = 1.0  // queue
     func setSharpen(after: TimeInterval?) { queue.async { self.sharpenAfter = after } }
@@ -154,7 +159,6 @@ final class GlassesEngine: @unchecked Sendable {
             case nil: return
             case .grey(let f): draw(f)
             case .live(let f): drawLive(f)
-            case .sharpen(let f, let generation): if generation == liveGeneration, live != nil { draw(f, keepLive: true) }
             }
         }
     }
@@ -163,7 +167,7 @@ final class GlassesEngine: @unchecked Sendable {
     /// switching between them sends only what changed (the video redraws only the parts that change, and the
     /// rest still shows this sharper picture of the same content).
     private func draw(_ f: GrayFrame, keepLive: Bool = false) {
-        if !keepLive { last = f }
+        if keepLive { sharpened = f } else { last = f }
         guard isRunning, f.width == width, f.height == height else { return }
         if !keepLive { stopLive() }
         if screen == nil { screen = sk_create_bitmap(Int32(f.width), Int32(f.height)) }
@@ -197,13 +201,24 @@ final class GlassesEngine: @unchecked Sendable {
             sk_g1_video_encode(l.encoder, $0.baseAddress, 0, Self.recordMax, &n)
         }) else { return }  // too big for one record: wait for the next frame
         send(rec, n, l)
-        liveGeneration += 1
-        if let wait = sharpenAfter {
-            let generation = liveGeneration
-            queue.asyncAfter(deadline: .now() + wait) { [weak self] in
-                guard let self, generation == self.liveGeneration else { return }
-                self.enqueue(.sharpen(f, generation))
-            }
+        let changed = lastBits.count == bits.count ? zip(bits, lastBits).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) } : bits.count
+        if changed > Self.movement { movedAt = Date() }
+        lastBits = bits
+        scheduleSharpen()
+    }
+
+    /// Redraws the newest live frame in 16 levels once nothing has moved for `sharpenAfter` seconds.
+    /// Runs on the queue between frames, and only if no newer frame is waiting.
+    private func scheduleSharpen() {
+        guard let wait = sharpenAfter, !sharpenPending else { return }
+        sharpenPending = true
+        queue.asyncAfter(deadline: .now() + max(0.05, movedAt.addingTimeInterval(wait).timeIntervalSinceNow)) { [weak self] in
+            guard let self else { return }
+            self.sharpenPending = false
+            guard self.isRunning, self.visible, self.live != nil, let f = self.lastLive, f != self.sharpened else { return }
+            if Date() < self.movedAt.addingTimeInterval(wait) { return self.scheduleSharpen() }  // moved meanwhile
+            if self.lock.withLock({ self.waiting != nil }) { return }  // a newer frame is next; it reschedules
+            self.draw(f, keepLive: true)
         }
     }
 
@@ -245,6 +260,8 @@ final class GlassesEngine: @unchecked Sendable {
             left -= k
         }
         for arm in Int32(0)..<2 { sk_g1_write_arena_rle(arm, b, UInt16(bitmapBytes), runs, runs.count) }
+        lastBits = []
+        sharpened = nil
         live = Live(base: b, bitmap: b, state: b + UInt32(bitmapBytes), buf: b + UInt32(bitmapBytes + stateBytes),
                     stride: stride, encoder: encoder)
     }
