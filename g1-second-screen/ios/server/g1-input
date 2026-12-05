@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""g1-input: the G1 Second Screen iOS app's touchpad and keyboard for this computer, over SSH.
+
+Reads one command a line on stdin and moves the mouse, clicks, scrolls and types:
+    m DX DY          move the pointer by DX, DY points (moves that arrive together are combined)
+    c left|right [N] click (N = 2: double-click)
+    b left down|up   press or release (dragging)
+    s DX DY          scroll by DX, DY points; positive DY scrolls towards the end of the page
+    t TEXT           type TEXT
+    k NAME           press a key: return tab space backspace escape left right up down
+macOS: pip3 install --user pyobjc-framework-Quartz, and allow sshd-keygen-wrapper in System Settings →
+Privacy & Security → Accessibility. Linux (X11): install xdotool. Install: copy to ~/.local/bin, chmod +x."""
+import os
+import select
+import subprocess
+import sys
+import time
+
+try:
+    import Quartz as Q  # macOS
+except ImportError:
+    Q = None
+
+
+class Mac:
+    KEYS = {"return": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53,
+            "left": 123, "right": 124, "down": 125, "up": 126}
+
+    def __init__(self):
+        self.held = None
+        self.last_click = (0.0, None, 0)  # time, button, count: macOS needs the click count for double-clicks
+        n, ids, _ = Q.CGGetActiveDisplayList(16, None, None)
+        rects = [Q.CGDisplayBounds(d) for d in ids[:n]]
+        self.lo = (min(r.origin.x for r in rects), min(r.origin.y for r in rects))
+        self.hi = (max(r.origin.x + r.size.width for r in rects) - 1, max(r.origin.y + r.size.height for r in rects) - 1)
+
+    def _post(self, e):
+        Q.CGEventPost(Q.kCGHIDEventTap, e)
+
+    def _pos(self):
+        p = Q.CGEventGetLocation(Q.CGEventCreate(None))
+        return p.x, p.y
+
+    def move(self, dx, dy):
+        x, y = self._pos()
+        x = min(max(x + dx, self.lo[0]), self.hi[0])
+        y = min(max(y + dy, self.lo[1]), self.hi[1])
+        kind = {None: Q.kCGEventMouseMoved, "left": Q.kCGEventLeftMouseDragged, "right": Q.kCGEventRightMouseDragged}[self.held]
+        self._post(Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft))
+
+    def button(self, b, down, count=1):
+        kinds = {("left", True): Q.kCGEventLeftMouseDown, ("left", False): Q.kCGEventLeftMouseUp,
+                 ("right", True): Q.kCGEventRightMouseDown, ("right", False): Q.kCGEventRightMouseUp}
+        e = Q.CGEventCreateMouseEvent(None, kinds[(b, down)], self._pos(),
+                                      Q.kCGMouseButtonLeft if b == "left" else Q.kCGMouseButtonRight)
+        Q.CGEventSetIntegerValueField(e, Q.kCGMouseEventClickState, count)
+        self._post(e)
+        self.held = b if down else None
+
+    def click(self, b, count):
+        t, lb, lc = self.last_click
+        if count == 1 and lb == b and time.monotonic() - t < 0.4:
+            count = lc + 1  # a second tap soon after: a double-click
+        for i in range(1, count + 1) if count <= 2 else [count]:
+            self.button(b, True, i)
+            self.button(b, False, i)
+        self.last_click = (time.monotonic(), b, count)
+
+    def scroll(self, dx, dy):
+        self._post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 2, int(-dy), int(-dx)))
+
+    def type(self, text):
+        for ch in text:
+            for down in (True, False):
+                e = Q.CGEventCreateKeyboardEvent(None, 0, down)
+                Q.CGEventKeyboardSetUnicodeString(e, len(ch.encode("utf-16-le")) // 2, ch)
+                self._post(e)
+
+    def key(self, name):
+        code = self.KEYS.get(name)
+        if code is not None:
+            for down in (True, False):
+                self._post(Q.CGEventCreateKeyboardEvent(None, code, down))
+
+
+class X11:
+    KEYS = {"return": "Return", "tab": "Tab", "space": "space", "backspace": "BackSpace", "escape": "Escape",
+            "left": "Left", "right": "Right", "up": "Up", "down": "Down"}
+
+    def __init__(self):
+        self.rest = [0.0, 0.0]    # fractions of a pixel not moved yet
+        self.wheel = [0.0, 0.0]   # scroll points not turned into wheel clicks yet
+
+    def _do(self, *args):
+        subprocess.run(["xdotool", *args], check=False)
+
+    def move(self, dx, dy):
+        self.rest[0] += dx
+        self.rest[1] += dy
+        ix, iy = int(self.rest[0]), int(self.rest[1])
+        if ix or iy:
+            self.rest[0] -= ix
+            self.rest[1] -= iy
+            self._do("mousemove_relative", "--", str(ix), str(iy))
+
+    def button(self, b, down, count=1):
+        self._do("mousedown" if down else "mouseup", "1" if b == "left" else "3")
+
+    def click(self, b, count):
+        self._do("click", "--repeat", str(count), "1" if b == "left" else "3")
+
+    def scroll(self, dx, dy, step=40.0):
+        for i, (plus, minus) in enumerate((("7", "6"), ("5", "4"))):
+            self.wheel[i] += (dx, dy)[i]
+            n = int(self.wheel[i] / step)
+            if n:
+                self.wheel[i] -= n * step
+                self._do("click", "--repeat", str(abs(n)), plus if n > 0 else minus)
+
+    def type(self, text):
+        self._do("type", "--delay", "0", "--", text)
+
+    def key(self, name):
+        if name in self.KEYS:
+            self._do("key", self.KEYS[name])
+
+
+def run(dev, line, moved):
+    """Runs one command; moves are summed in `moved` and sent before anything else."""
+    parts = line.split(" ", 1)
+    cmd, rest = parts[0], parts[1] if len(parts) > 1 else ""
+    if cmd == "m":
+        dx, dy = (float(v) for v in rest.split())
+        moved[0] += dx
+        moved[1] += dy
+        return
+    flush(dev, moved)
+    if cmd == "c":
+        args = rest.split()
+        dev.click(args[0], int(args[1]) if len(args) > 1 else 1)
+    elif cmd == "b":
+        b, state = rest.split()
+        dev.button(b, state == "down")
+    elif cmd == "s":
+        dx, dy = (float(v) for v in rest.split())
+        dev.scroll(dx, dy)
+    elif cmd == "t":
+        dev.type(rest)
+    elif cmd == "k":
+        dev.key(rest.strip())
+
+
+def flush(dev, moved):
+    if moved[0] or moved[1]:
+        dev.move(*moved)
+        moved[0] = moved[1] = 0.0
+
+
+def main() -> int:
+    dev = Mac() if Q else X11()
+    fd, buf, moved = sys.stdin.fileno(), b"", [0.0, 0.0]
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return 0
+        buf += chunk
+        while select.select([fd], [], [], 0)[0]:  # take everything waiting, so moves combine
+            more = os.read(fd, 65536)
+            if not more:
+                break
+            buf += more
+        *lines, buf = buf.split(b"\n")
+        for line in lines:
+            try:
+                run(dev, line.decode(errors="replace").rstrip("\r"), moved)
+            except (ValueError, KeyError, IndexError):
+                pass  # a malformed line: skip it
+        flush(dev, moved)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

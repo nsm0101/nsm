@@ -19,6 +19,37 @@ final class ScreenSource: GlassesSource, ObservableObject {
     private var view: String { fit ? "--whole" : window.isEmpty ? "--follow" : "--window " + shellQuote(window) }
     var fps: Int { live ? 20 : 4 }
 
+    /// Tap on the glasses steps through these views, double-tap steps back: the chosen view, then 1:1
+    /// and 2× around the mouse. Changed at once through g1-screen's stdin, with no restart.
+    var zoomViews: [(label: String, view: String)] {
+        let base = fit ? ("Whole", "whole") : window.isEmpty ? ("1:1", "follow 1") : ("Window", "window " + window)
+        return base.1 == "follow 1"
+            ? [("1:1", "follow 1"), ("2×", "follow 0.5"), ("Whole", "whole")]
+            : [base, ("1:1", "follow 1"), ("2×", "follow 0.5")]
+    }
+    @Published private(set) var zoom = 0
+    private var zoomShownUntil = Date.distantPast
+    private var control: TTYStdinWriter?
+
+    func stepZoom(_ step: Int) {
+        let views = zoomViews
+        zoom = (zoom + step + views.count) % views.count
+        zoomShownUntil = Date().addingTimeInterval(1.2)
+        if let control {
+            Task { try? await control.write(ByteBuffer(string: "v \(views[zoom].view)\n")) }
+        }
+        changed?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self] in self?.changed?() }
+    }
+
+    func gesture(_ g: Gesture, arm: Int) {
+        switch g {
+        case .tap: stepZoom(1)
+        case .doubleTap: stepZoom(-1)
+        default: break
+        }
+    }
+
     private var latest: CGImage?
     private var session: Task<Void, Never>?
     private let width: Int, height: Int
@@ -26,7 +57,7 @@ final class ScreenSource: GlassesSource, ObservableObject {
     init(width: Int, height: Int) { self.width = width; self.height = height }
 
     private var server: Server?
-    func connect(_ s: Server) { server = s; session?.cancel(); session = Task { await run(s) } }
+    func connect(_ s: Server) { server = s; zoom = 0; session?.cancel(); session = Task { await run(s) } }
     private func restart() { if session != nil, let s = server { connect(s) } }
     /// Reconnects at once (after a network change or a long time in the background).
     func reconnect() { restart() }
@@ -37,24 +68,35 @@ final class ScreenSource: GlassesSource, ObservableObject {
             state = "connecting to \(s.host)…"
             do {
                 let client = try await SSHHub.shared.client(for: s)
-                let cmd = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH g1-screen \(width) \(height) \(fps) \(view)"
+                let cmd = "\(Server.path) g1-screen \(width) \(height) \(fps) \(view)"
                 var png = PNGStream()
                 state = "\(s.host) screen"
-                for try await chunk in try await client.executeCommandStream(cmd) {
-                    guard case .stdout(let b) = chunk else { continue }
-                    for data in png.feed(Array(b.readableBytesView)) {
-                        if let img = UIImage(data: data)?.cgImage { latest = img; changed?() }
+                try await client.withExec(cmd) { inbound, outbound in
+                    await MainActor.run { self.control = outbound }
+                    for try await chunk in inbound {
+                        guard case .stdout(let b) = chunk else { continue }
+                        let frames = png.feed(Array(b.readableBytesView))
+                        await MainActor.run {
+                            for data in frames { if let img = UIImage(data: data)?.cgImage { self.latest = img; self.changed?() } }
+                        }
                     }
                 }
             } catch {
                 state = error.localizedDescription
             }
+            control = nil
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
 
     func draw(_ c: Canvas) {
         if let latest { c.image(latest) } else { c.titleCard("LAPTOP // SCREEN", subtitle: state) }
+        if Date() < zoomShownUntil {  // which zoom, for a moment, bottom right
+            let label = zoomViews[zoom].label, box = CGRect(x: CGFloat(c.width) - 96, y: CGFloat(c.height) - 40, width: 88, height: 32)
+            c.fill(box, level: 0)
+            c.stroke(box, width: 2)
+            c.text(label, x: box.minX, y: box.minY + 6, font: Canvas.mono(16, .bold), align: .center, width: box.width)
+        }
     }
 }
 

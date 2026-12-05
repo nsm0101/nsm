@@ -61,7 +61,29 @@ These counts were measured on emulated arms at 540 × 471 (one packet is up to 2
   redrawn in 16 greys. The 1-bit and 16-level pictures both stay in the glasses' memory (about 185 of 256 KB),
   so each switch sends only what changed: the parts that move go 1-bit again, and the rest stays sharp
   (checked on the emulated arms).
+- **Tap to zoom:** on the laptop screen, a TouchBar tap steps through the chosen view, 1:1 around the mouse,
+  and 2× (pixels doubled, still crisp); a double-tap steps back. The change goes to `g1-screen` on its stdin, so it
+  is instant, with no restart. A pinch on the phone's touchpad does the same.
+- **The mouse pointer is drawn in**, since screen captures leave it out.
 - Fast scrolling still costs a lot (about 2–3 fps). See the roadmap.
+
+## The iPhone as the laptop's touchpad
+
+The **Touchpad** tab turns the phone into a touchpad and keyboard for the computer, so you can work the
+laptop screen on the glasses without touching the laptop:
+
+| On the phone | On the computer |
+|---|---|
+| Drag one finger | Move the pointer (faster swipes go further) |
+| Tap · two-finger tap | Click · right-click (two taps: double-click) |
+| Two fingers | Scroll (content follows your fingers) |
+| Hold, then drag | Drag (select text, move windows) |
+| Pinch | Zoom the glasses' view in or out |
+| Keyboard button | Type on the computer, letter by letter |
+
+It drives `server/g1-input` on the computer over the same SSH connection. Moves are combined and sent at most
+60 times a second. Opening the tab puts the laptop screen on the glasses. On a Mac, also allow
+`sshd-keygen-wrapper` under System Settings → Privacy & Security → **Accessibility** (to move the mouse and type).
 
 ## Staying connected
 
@@ -78,11 +100,7 @@ These counts were measured on emulated arms at 540 × 471 (one packet is up to 2
 ## Alerts on the glasses
 
 `server/g1-notify` puts a short alert at the top of the glasses for 6 s, over whatever is showing, and the
-phone gives a haptic tap. Install it next to `g1-screen`:
-```bash
-install -m 755 server/g1-notify ~/.local/bin/
-```
-Any script can use it:
+phone gives a haptic tap. It's installed with `g1-screen` (Build and run, step 5). Any script can use it:
 ```bash
 make test && g1-notify "Tests passed" || g1-notify "Tests FAILED"
 ```
@@ -120,10 +138,10 @@ Keep patient details out of alerts.
    - On macOS, also turn on System Settings → General → Sharing → Remote Login.
    - For the laptop screen, run this on the computer:
      ```bash
-     pip3 install --user mss pillow && install -m 755 server/g1-screen ~/.local/bin/
+     pip3 install --user mss pillow && install -m 755 server/g1-screen server/g1-input server/g1-notify ~/.local/bin/
      ```
      On macOS, also run `pip3 install --user pyobjc-framework-Quartz` (for the mouse and windows) and give
-     `sshd-keygen-wrapper` Screen Recording permission. On Linux, install `xdotool`.
+     `sshd-keygen-wrapper` Screen Recording and Accessibility permission. On Linux, install `xdotool`.
 6. Check the bridge on any Mac or Linux machine:
    ```bash
    Tests/run.sh
@@ -138,6 +156,7 @@ Keep patient details out of alerts.
 | `App/Sources/Canvas.swift` | Greyscale drawing for the glasses' area (text, cards, images) |
 | `App/Sources/*Source.swift` | The screens |
 | `server/g1-screen` | Laptop helper: desktop → grey PNG stream on stdout |
+| `server/g1-input` | Laptop helper: the phone's touchpad and keyboard (mouse moves, clicks, scrolling, typing) |
 | `server/g1-notify` | Laptop helper: one-line alerts for the glasses (scripts, Claude Code hooks) |
 | `project.yml` | XcodeGen spec. Dependencies: Citadel (SSH, MIT), SwiftTerm (terminal emulator, MIT), SwiftNIO |
 

@@ -8,7 +8,7 @@ enum Theme {
     static let line = Color(red: 0.44, green: 0.82, blue: 0.60).opacity(0.16)
 }
 
-enum Tab: Hashable { case glasses, terminal, code, settings }
+enum Tab: Hashable { case glasses, touchpad, terminal, code, settings }
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
@@ -18,6 +18,8 @@ struct ContentView: View {
         TabView(selection: $tab) {
             NavigationStack { HomePanel() }
                 .tabItem { Label("Glasses", systemImage: "eyeglasses") }.tag(Tab.glasses)
+            NavigationStack { TouchpadPanel(input: model.input, screen: model.screen, tab: $tab) }
+                .tabItem { Label("Touchpad", systemImage: "rectangle.and.hand.point.up.left") }.tag(Tab.touchpad)
             NavigationStack { TerminalPanel(terminal: model.terminal, tab: $tab) }
                 .tabItem { Label("Terminal", systemImage: "apple.terminal") }.tag(Tab.terminal)
             NavigationStack { CodePanel(code: model.code) }
@@ -272,9 +274,10 @@ struct ScreenSettings: View {
         } header: {
             header("Laptop screen")
         } footer: {
-            Text(screen.live
+            Text((screen.live
                  ? "Live moves at up to 20 fps in 1 bit. With Sharpen on, it switches to 16 greys a second after the picture stops moving. With no window, it follows the mouse at full size."
                  : "Detail shows 16 greys at a few frames a second. Best with Fit, where text is small.")
+                 + " On the glasses, tap the TouchBar to zoom in, double-tap to zoom out.")
         }
     }
 }
@@ -423,7 +426,7 @@ struct SettingsPanel: View {
             } header: {
                 header("This phone's key")
             } footer: {
-                Text("Add it to ~/.ssh/authorized_keys on the computer. For the laptop screen and alerts, also install server/g1-screen and server/g1-notify there.")
+                Text("Add it to ~/.ssh/authorized_keys on the computer. For the laptop screen, touchpad and alerts, also install server/g1-screen, g1-input and g1-notify there.")
             }
             Section {
                 Button("Test alert on the glasses", systemImage: "bell") { model.show(alert: "Test: alerts reach your glasses") }

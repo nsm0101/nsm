@@ -14,6 +14,9 @@ struct Server: Codable, Hashable, Identifiable {
     var user = ""
     /// Typed after login: tmux keeps the session across reconnections.
     var command = "tmux new -A -s main"
+
+    /// Where the laptop helpers live (`g1-screen`, `g1-input`, `g1-notify`), whatever the login shell's PATH.
+    static let path = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 }
 
 /// The phone's own SSH key (Ed25519, made on first use, kept in the Keychain) and the hosts' keys,

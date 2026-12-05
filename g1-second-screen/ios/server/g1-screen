@@ -10,17 +10,22 @@ What to show (the glasses have 540 x 471 pixels: a whole 1080p desktop shrunk th
   --zoom Z            screen pixels per glasses pixel for --follow (1 = 1:1, sharpest; 1.5 shows more)
   --invert auto|on|off  black is see-through on the G1: auto inverts light screens (default)
 
+The mouse pointer is drawn in (screen captures leave it out). While it runs, lines on stdin change the
+view at once, with no restart (the app's tap-to-zoom):  v whole | v follow ZOOM | v window NAME
+
 Needs: pip install --user mss pillow; on macOS also pyobjc-framework-Quartz (mouse, windows) and Screen
 Recording permission for sshd; on Linux xdotool. Install: copy to ~/.local/bin, chmod +x."""
 import argparse
 import hashlib
 import io
+import os
+import select
 import subprocess
 import sys
 import time
 
 import mss
-from PIL import Image, ImageOps, ImageStat
+from PIL import Image, ImageDraw, ImageOps, ImageStat
 
 try:
     import Quartz  # macOS
@@ -69,9 +74,11 @@ class Follow:
     """A view box that stays still while the mouse moves inside its middle 60%, so frames stay the same and
     cost nothing to send, and pans just enough when the mouse leaves it."""
 
-    def __init__(self, mon, w, h):
+    def __init__(self, mon, w, h, m=None):
         self.mon, self.w, self.h = mon, w, h
         self.x, self.y = mon["left"], mon["top"]
+        if m:  # start centred on the mouse
+            self.x, self.y = m[0] - w / 2, m[1] - h / 2
 
     def box(self, m):
         if m:
@@ -102,26 +109,42 @@ def main() -> int:
     p.add_argument("--invert", choices=["auto", "on", "off"], default="auto")
     p.add_argument("--monitor", type=int, default=1)
     a = p.parse_args()
+    view = ("whole", None) if a.whole else ("window", a.window) if a.window else ("follow", a.zoom)
     out, last, period = sys.stdout.buffer, b"", 1 / max(a.fps, 0.1)
+    control = Control()
     with (getattr(mss, "MSS", None) or mss.mss)() as shot:
         mon = shot.monitors[a.monitor]
         probe = shot.grab({"left": mon["left"], "top": mon["top"], "width": 64, "height": 64})
         scale = probe.size[0] / 64  # screen pixels per screen coordinate (2 on a Retina Mac)
-        follow = Follow(mon, min(mon["width"], a.width * a.zoom / scale), min(mon["height"], a.height * a.zoom / scale))
+
+        def follower(zoom, m=None):
+            return Follow(mon, min(mon["width"], a.width * zoom / scale), min(mon["height"], a.height * zoom / scale), m)
+
+        follow = follower(a.zoom)
         while True:
             start = time.monotonic()
-            if a.whole:
+            m = mouse()
+            for new in control.views():
+                view = new
+                if view[0] == "follow":
+                    follow = follower(view[1], m)
+            if view[0] == "whole":
                 box = mon
-            elif a.window:
-                w = window(a.window)
+            elif view[0] == "window":
+                w = window(view[1])
                 box = {"left": w[0], "top": w[1], "width": w[2], "height": w[3]} if w else mon
             else:
-                box = follow.box(mouse())
+                box = follow.box(m)
             g = shot.grab(box)
             img = Image.frombytes("RGB", g.size, g.rgb).convert("L")
             if a.invert == "on" or (a.invert == "auto" and ImageStat.Stat(img).mean[0] > 128):
                 img = ImageOps.invert(img)
-            img.thumbnail((a.width, a.height), Image.Resampling.LANCZOS)
+            k = min(a.width / img.width, a.height / img.height)  # fit, up or down
+            if abs(k - 1) > 0.01:  # zoomed in: whole pixels doubled stay crisp; zoomed out: smooth
+                img = img.resize((round(img.width * k), round(img.height * k)),
+                                 Image.Resampling.NEAREST if k > 1 else Image.Resampling.LANCZOS)
+            if m:
+                pointer(img, (m[0] - box["left"]) * img.width / box["width"], (m[1] - box["top"]) * img.height / box["height"])
             digest = hashlib.blake2b(img.tobytes(), digest_size=16).digest()
             if digest != last:
                 last = digest
@@ -134,6 +157,41 @@ def main() -> int:
                     return 0
             time.sleep(max(0.0, period - (time.monotonic() - start)))
 
+
+def pointer(img, x, y):
+    """An arrow at the mouse, bright with a dark edge, the same size at any zoom."""
+    if not (0 <= x < img.width and 0 <= y < img.height):
+        return
+    pts = [(0, 0), (0, 17), (4.5, 13), (8, 20), (10.5, 19), (7, 12), (12.5, 12)]
+    ImageDraw.Draw(img).polygon([(x + px, y + py) for px, py in pts], fill=255, outline=0)
+
+
+class Control:
+    """View changes from the app on stdin, read without waiting."""
+
+    def __init__(self):
+        self.fd, self.buf, self.open = sys.stdin.fileno(), b"", not sys.stdin.isatty()
+
+    def views(self):
+        while self.open and select.select([self.fd], [], [], 0)[0]:
+            chunk = os.read(self.fd, 4096)
+            if not chunk:
+                self.open = False
+                break
+            self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        for line in lines:
+            parts = line.decode(errors="replace").strip().split(maxsplit=2)
+            if len(parts) >= 2 and parts[0] == "v":
+                if parts[1] == "whole":
+                    yield ("whole", None)
+                elif parts[1] == "window" and len(parts) == 3:
+                    yield ("window", parts[2])
+                elif parts[1] == "follow":
+                    try:
+                        yield ("follow", max(0.25, min(4.0, float(parts[2]) if len(parts) == 3 else 1.0)))
+                    except ValueError:
+                        pass
 
 if __name__ == "__main__":
     sys.exit(main())

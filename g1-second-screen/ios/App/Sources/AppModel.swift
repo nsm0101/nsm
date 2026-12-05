@@ -29,6 +29,8 @@ final class AppModel: ObservableObject {
     let code = CodeSource()
     let terminal: TerminalSource
     let screen: ScreenSource
+    /// This phone as the laptop's touchpad and keyboard.
+    let input = LaptopInput()
 
     @Published var kind = Kind.dashboard { didSet { if kind != oldValue { switchSource(from: oldValue) } } }
     @Published var servers: [Server] = (try? JSONDecoder().decode(
@@ -85,6 +87,7 @@ final class AppModel: ObservableObject {
     func reconnectAll() {
         terminal.reconnect()
         screen.reconnect()
+        input.reconnect()
         alertTask?.cancel()
         alertTask = nil
         startAlerts()
