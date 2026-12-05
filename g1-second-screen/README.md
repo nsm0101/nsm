@@ -14,6 +14,25 @@ https://www.reddit.com/r/EvenRealities/comments/1xs35w1/i_made_even_g1s_a_second
 | Bitmap transfer | ~6 s per image | ~10–13 KB/s per arm, only changed pixels sent (up to 30 fps for video) |
 | Host | Even app on phone | Any Linux PC (BlueZ), or phone/IoT through the protocol |
 
+## What the Reddit demo shows
+
+The demo video is 14 s long and filmed through the lens:
+1. A **`PHONE // STATUS`** title card, then a status bar: clock, battery and link icons.
+2. A **`LAPTOP // TERMINAL`** card, then a full-screen **text terminal**. It has a top bar (clock `12:51`,
+   widgets) and a live Claude Code session ("Version 0.52 is installed on your phone… reconnected both arms, and
+   the terminal is back on the glasses").
+3. A splash screen, "YOUR COMPUTER, ON YOUR GLASSES", and the panel switching off to a single dot.
+
+**What this means for the build:**
+- The demo sends **text, not screen pixels**. Rows of glyphs are drawn in the glasses' own font, and only the
+  rows that change are sent. That is why it stays sharp and fast.
+- The **phone is the relay**. It holds both arms over Bluetooth and the laptop's terminal session.
+- ScouterKit already does both. `go/examples/term` is a terminal from the PC. `examples/ssh` is an Android app
+  that keeps a mosh session and mirrors its terminal on the glasses. `go/examples/dashboard` is a status
+  screen that runs on the arms.
+
+`host/second_screen.py` (a pixel mirror) is the fallback for GUI windows that have no text form.
+
 ## Layout
 
 | Path | What |
@@ -103,7 +122,14 @@ Run these from `vendor/scouter_kit/g1_firmware/`:
 16. Repeat steps 10–15 for the **right** arm with `--side R`.
 
 ### Phase 3: Run the second screen
-17. Mirror the whole primary monitor:
+17. **Terminal mode** (what the demo shows). Run it on the laptop from `vendor/scouter_kit/go`. It needs Go 1.22+:
+    ```bash
+    go run ./examples/term
+    ```
+    Anything you run in that shell, including `claude`, appears on both eyes as sharp text. Add
+    `go run ./examples/dashboard` for the status screen that appears when you tilt your head up.
+
+    **Pixel-mirror mode** (for GUI windows). Mirror the whole primary monitor:
     ```bash
     .venv/bin/python host/second_screen.py
     ```
@@ -120,7 +146,10 @@ Run these from `vendor/scouter_kit/g1_firmware/`:
 - **Virtual monitor:** use a headless display (`xrandr --setmonitor`, a dummy plug, or a Wayland `wlr` virtual output) at 740×471, so the glasses become a real *extra* screen rather than a mirror.
 - **Lower latency:** switch from 16-level bitmaps to the 2-level `VIDEO` records from `go/examples/videoplay`. That is much less data, so frame rates can reach 30 fps.
 - **Head tracking:** use the IMU (`go/examples/cube`) to pan a larger virtual desktop as the head turns. Use the TouchBar to pause and recentre.
-- **Phone host:** port the host to Android using the Kotlin and JNI pattern in `examples/ssh/`.
+- **Phone relay (the demo's architecture):** build `examples/ssh` (Android, GPL-3.0) so the phone holds both
+  arms and a mosh session to the laptop. Then add the demo's mode switcher: `PHONE // STATUS` and
+  `LAPTOP // TERMINAL` title cards, and a top bar with the clock and battery. You can switch modes with the
+  TouchBar or head tilt.
 - **Standalone apps:** VM programs that run on the glasses with no host, such as a clock or notifications (`python/examples/vmclock.py`, `notify.py`).
 
 ### Undo: restore Even's firmware
