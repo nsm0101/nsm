@@ -1,0 +1,94 @@
+# G1 Screen for iOS
+
+An iPhone app that turns Even Realities G1 glasses running ScouterKit's `g1v0` firmware into a second screen.
+It does the same job as the Android app **Vox** (prunewhip's fork, see `../README.md`), rebuilt for iOS.
+
+> **Status: a first version that has never been built.** The Bluetooth bridge (`Core/`) compiles and passes its tests against the real ScouterKit core, with both GCC and clang/libc++. The laptop helper (`server/g1-screen`) was tested on a virtual display. The Swift app has **not been compiled**: there is no Xcode here. Expect a few small fixes on the first build in Xcode, mostly around the Citadel and SwiftTerm APIs.
+
+## What it shows
+
+| Screen | What | Controls |
+|---|---|---|
+| **PHONE // STATUS** | Clock, date, the next events (Calendar), today's reminders, and the glasses' and phone's batteries | — |
+| **LAPTOP // TERMINAL** | A shell on your computer over SSH (tmux by default), drawn as text, so you can run `claude` on the glasses as in the demo | Phone keyboard and a key row (esc, tab, ^C, arrows, ⇧⇥) |
+| **LAPTOP // SCREEN** | The computer's desktop as grey frames, about 5 fps | — |
+| **CODE // PALS** | A resuscitation timer for simulation and teaching: 2-min CPR cycles, epinephrine due times, shock count, and a weight-based dose card (same formulas as CloseDose's `code-simulator.js`), with an exportable log | TouchBar: tap = check, double tap = epinephrine, triple tap = shock |
+| **NOTES // PROMPTER** | Any text, one page at a time: speaker notes, checklists | Tap = next page, double tap = back |
+
+**On every screen:**
+- Hold the **right** TouchBar for the next screen. Hold the **left** for the previous one.
+- **Only when I look up** shows the display only while your head is tilted up. It has 5° of hysteresis, so it doesn't flicker at the edge.
+- **Shortcuts and Siri:** use *Show on Glasses* (text) and *Next Glasses Screen*. You can also open `g1screen://show?text=…`.
+
+## How it improves on Vox
+
+| | Vox (Android) | G1 Screen (iOS) |
+|---|---|---|
+| Protocol | ScouterKit core via JNI | The same core (MIT), compiled into the app; only the Bluetooth link is new (`GlassesLink.swift` → `Core/skios.cpp`) |
+| Drawing | GPL-3.0 C++ programs that run on the glasses | Screens are drawn on the phone with CoreGraphics. The core uploads only the pixels that changed, and the newest frame always replaces the one waiting, so the glasses never lag behind. No GPL code is used, so the app can go on the App Store. |
+| Visible area | Terminal sized to the area both eyes see | Everything is drawn only in the area both eyes see (540 × 471), so the two eyes always agree |
+| Hiding | Panel off, picture resent | The picture stays in the glasses' memory. Showing it again costs one draw command, not a new upload. |
+| Laptop screen | `vox-screen`: X11 only | `server/g1-screen`: **macOS and Linux**. Frames that haven't changed aren't sent, and the laptop sizes the image so nothing is scaled twice. |
+| Automation | Accessibility hotkeys | **App Intents**: Shortcuts, Siri, Focus and personal automations (such as "when I arrive at the hospital, show my schedule") |
+| Security | SSH key in the Android keystore | Ed25519 key in the Keychain (this device only). Host keys are trusted on first use, and a changed key is refused. |
+| Reconnecting | Backoff 3, 5, 8, 12, 20, then 30 s | The same backoff, plus iOS Bluetooth state restoration |
+
+### What iOS doesn't allow (and what to use instead)
+- **No Termux** on iOS. The terminal needs a computer: laptop, home server or cloud VM. An a-Shell or iSH bridge is possible later.
+- **No mirroring of the phone's own screen** for now. It would need a ReplayKit broadcast extension, which only runs while you're recording the screen. It's on the roadmap.
+- **No reading other apps' notifications.** Use Shortcuts automations with *Show on Glasses* instead.
+- **Hardware keyboard hotkeys** only work while the app is in the foreground. The TouchBar works all the time.
+
+## Build and run (on a Mac)
+
+1. Install Xcode 16 or newer, then XcodeGen:
+   ```bash
+   brew install xcodegen
+   ```
+2. Generate the Xcode project:
+   ```bash
+   cd g1-second-screen/ios && xcodegen generate && open G1Screen.xcodeproj
+   ```
+3. In Xcode, set your Team and a bundle ID (`options.bundleIdPrefix` in `project.yml`), then run on your iPhone. Bluetooth doesn't work in the Simulator.
+4. **First connection:**
+   - The glasses must already run `g1v0` (`../README.md`, Phases 1–2).
+   - Put them in the open charging case and tap **Connect**.
+   - Accept iOS's Bluetooth pairing request for each arm. Each arm keeps 3 bonds, and the iPhone takes one.
+5. **Terminal and laptop screen:**
+   - In Settings, add your computer and share the phone's public key into `~/.ssh/authorized_keys`.
+   - On macOS, also turn on System Settings → General → Sharing → Remote Login.
+   - For the laptop screen, run this on the computer:
+     ```bash
+     pip3 install --user mss pillow && install -m 755 server/g1-screen ~/.local/bin/
+     ```
+     On macOS, also give `sshd-keygen-wrapper` Screen Recording permission.
+6. Check the bridge on any Mac or Linux machine:
+   ```bash
+   Tests/run.sh
+   ```
+
+## Layout
+| Path | |
+|---|---|
+| `Core/skios.{h,cpp}` | The C bridge: ScouterKit's `Transport` interface backed by Swift callbacks; arm detection from the advertised data |
+| `App/Sources/GlassesLink.swift` | CoreBluetooth: scanning, pairing, GATT, in-order writes without response, reconnection, state restoration |
+| `App/Sources/Glasses.swift` | The engine (all core calls on one queue, newest frame wins) and the UI's view of the glasses (status, battery, brightness, look-up mode, TouchBar) |
+| `App/Sources/Canvas.swift` | Greyscale drawing for the glasses' area (text, cards, images) |
+| `App/Sources/*Source.swift` | The screens |
+| `server/g1-screen` | Laptop helper: desktop → grey PNG stream on stdout |
+| `project.yml` | XcodeGen spec. Dependencies: Citadel (SSH, MIT), SwiftTerm (terminal emulator, MIT), SwiftNIO |
+
+## Licences
+- **Your app:** the iOS app's own code and ScouterKit's core are MIT.
+- **Libraries:** Citadel and SwiftTerm are MIT; SwiftNIO is Apache-2.0.
+- **Compiled into the core:** concurrentqueue and TinyCrypt (both BSD), and the Departure Mono font (OFL).
+
+An App Store build must include those licence texts. You'll find them in `../vendor/scouter_kit/third_party/`.
+
+## Roadmap
+1. **First build** on a Mac: fix the Swift compile issues, then test against real glasses (connect, draw, TouchBar, look-up).
+2. **Live Activity:** the current screen, the code timer and the battery on the Lock Screen and in the Dynamic Island.
+3. **Voice:** on-device speech (SpeechAnalyzer) for dictating into the terminal and for live captions. Apple's on-device Foundation Models for summaries. This replaces Vox's bundled Parakeet, Whisper and llama.cpp, so the app stays small and runs on the Neural Engine.
+4. **Translation:** Apple's Translation framework for the captions.
+5. **Phone screen:** a ReplayKit broadcast extension that sends frames to the app through an App Group.
+6. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.

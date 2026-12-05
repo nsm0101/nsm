@@ -46,6 +46,7 @@ or on its own.
 
 | Path | What |
 |---|---|
+| `ios/` | **iPhone app** (Vox's job, rebuilt for iOS); see `ios/README.md` and the tailored ideas in `ios/USE_CASES.md` |
 | `host/second_screen.py` | **The second-screen app.** Captures a screen region or monitor, converts it to G1 greyscale, and streams it to both eyes |
 | `vendor/scouter_kit/g1_firmware/` | The firmware: source, build containers, Renode emulator tests, `flash.py` installer |
 | `vendor/scouter_kit/python/` | Python bindings used by `host/` |

@@ -1,0 +1,61 @@
+# XcodeGen spec: `xcodegen generate` here makes G1Screen.xcodeproj (not committed).
+name: G1Screen
+options:
+  bundleIdPrefix: com.example.g1screen   # change to your own reverse-DNS prefix
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  Citadel:
+    url: https://github.com/orlandos-nl/Citadel
+    from: 0.9.0
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: 1.2.0
+  swift-nio:
+    url: https://github.com/apple/swift-nio
+    from: 2.65.0
+  swift-nio-ssh:
+    url: https://github.com/apple/swift-nio-ssh
+    from: 0.8.0
+targets:
+  G1Screen:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - Core
+      - path: ../vendor/scouter_kit/src/base
+        excludes: ["*.inc"]
+      - ../vendor/scouter_kit/src/g1
+      - ../vendor/scouter_kit/src/c
+      - path: ../vendor/scouter_kit/src/vm
+        excludes: ["*.md"]
+    dependencies:
+      - package: Citadel
+      - package: SwiftTerm
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio-ssh
+        product: NIOSSH
+    settings:
+      base:
+        PRODUCT_NAME: G1 Screen
+        SWIFT_VERSION: "5.10"
+        SWIFT_OBJC_BRIDGING_HEADER: Core/Bridging-Header.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../vendor/scouter_kit/src", "$(SRCROOT)/Core"]
+        GCC_PREPROCESSOR_DEFINITIONS: ["$(inherited)", "SCOUTER_G1_NO_BLUEZ=1"]
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        GCC_C_LANGUAGE_STANDARD: c11
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: G1 Screen
+        UILaunchScreen: {}
+        UIBackgroundModes: [bluetooth-central]
+        NSBluetoothAlwaysUsageDescription: Connects to your Even Realities G1 glasses to show screens on them.
+        NSCalendarsFullAccessUsageDescription: Shows your next events on the glasses' status screen.
+        NSRemindersFullAccessUsageDescription: Shows today's reminders on the glasses' status screen.
+        NSLocalNetworkUsageDescription: Connects over SSH to your computer for its terminal and screen.
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [g1screen]
