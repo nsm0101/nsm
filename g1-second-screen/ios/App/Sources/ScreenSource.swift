@@ -28,13 +28,15 @@ final class ScreenSource: GlassesSource, ObservableObject {
     private var server: Server?
     func connect(_ s: Server) { server = s; session?.cancel(); session = Task { await run(s) } }
     private func restart() { if session != nil, let s = server { connect(s) } }
+    /// Reconnects at once (after a network change or a long time in the background).
+    func reconnect() { restart() }
     func deactivate() { session?.cancel(); session = nil; state = "paused" }
 
     private func run(_ s: Server) async {
         while !Task.isCancelled {
             state = "connecting to \(s.host)…"
             do {
-                let client = try await SSHKeys.connect(s)
+                let client = try await SSHHub.shared.client(for: s)
                 let cmd = "PATH=$HOME/.local/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin:$PATH g1-screen \(width) \(height) \(fps) \(view)"
                 var png = PNGStream()
                 state = "\(s.host) screen"
@@ -44,7 +46,6 @@ final class ScreenSource: GlassesSource, ObservableObject {
                         if let img = UIImage(data: data)?.cgImage { latest = img; changed?() }
                     }
                 }
-                try? await client.close()
             } catch {
                 state = error.localizedDescription
             }

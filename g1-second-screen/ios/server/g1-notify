@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""g1-notify [TEXT]: show a short alert on the G1 glasses through the G1 Second Screen iOS app.
+
+The app follows ~/.g1/alerts over its SSH connection, so any script can send one:
+    g1-notify "Print finished"
+    make test && g1-notify "Tests passed" || g1-notify "Tests FAILED"
+With no TEXT it reads a Claude Code hook's JSON from stdin (Notification and Stop hooks); see the README.
+Install: copy to ~/.local/bin, chmod +x."""
+import json
+import os
+import pathlib
+import sys
+
+
+def from_hook(raw: str) -> str:
+    try:
+        event = json.loads(raw)
+    except ValueError:
+        return raw.strip()
+    project = os.path.basename(event.get("cwd") or "") or "Claude"
+    if event.get("hook_event_name") == "Stop":
+        return f"{project}: Claude is done"
+    return f"{project}: {event.get('message') or 'Claude needs you'}"
+
+
+def main() -> int:
+    text = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else from_hook(sys.stdin.read())
+    text = " ".join(text.split())[:120]  # one line; two lines fit on the glasses
+    if not text:
+        return 0
+    path = pathlib.Path.home() / ".g1" / "alerts"
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a") as f:
+        f.write(text + "\n")
+    # Keep the file small: the app only reads new lines.
+    if path.stat().st_size > 64_000:
+        path.write_text("\n".join(path.read_text().splitlines()[-50:]) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

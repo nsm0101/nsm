@@ -87,6 +87,14 @@ final class Canvas {
         line(CGPoint(x: 0, y: 22), CGPoint(x: width, y: 22), level: 0.6)
     }
 
+    /// An alert over whatever shows: a framed box at the top, up to two lines.
+    func banner(_ s: String) {
+        let box = CGRect(x: 8, y: 6, width: CGFloat(width) - 16, height: 60)
+        fill(box, level: 0)
+        stroke(box, width: 2)
+        paragraph(s, in: box.insetBy(dx: 12, dy: 9), font: Canvas.mono(15, .bold))
+    }
+
     /// A full-screen title card.
     func titleCard(_ title: String, subtitle: String = "") {
         let box = CGRect(x: 20, y: CGFloat(height) / 2 - 40, width: CGFloat(width) - 40, height: 80)

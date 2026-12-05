@@ -1,3 +1,5 @@
+import Combine
+import CoreGraphics
 import Foundation
 
 /// TouchBar gestures (VM.md §6.7, `TOUCH_GESTURE`).
@@ -25,7 +27,7 @@ final class GlassesEngine: @unchecked Sendable {
     private let link = GlassesLink()
     private let queue = DispatchQueue(label: "g1.engine", qos: .userInitiated)
     private let lock = NSLock()
-    private enum Job { case grey(GrayFrame), live(GrayFrame) }
+    private enum Job { case grey(GrayFrame), live(GrayFrame), sharpen(GrayFrame, Int) }
     private var waiting: Job?         // lock
     private var busy = false          // lock
     private var running = false       // lock
@@ -34,6 +36,10 @@ final class GlassesEngine: @unchecked Sendable {
     private var last: GrayFrame?        // queue
     private var live: Live?             // queue: live video in progress
     private var lastLive: GrayFrame?    // queue
+    private var liveGeneration = 0      // queue: bumped by every live frame, so a stale sharpen is skipped
+    /// Live frames that stop changing are redrawn in 16 levels after this many seconds (nil: never).
+    private var sharpenAfter: TimeInterval? = 1.0  // queue
+    func setSharpen(after: TimeInterval?) { queue.async { self.sharpenAfter = after } }
 
     /// Live video (VM.md §3.7): a 1-bpp bitmap on the arms that the firmware's VIDEO decoder updates
     /// from compressed records, plus the decoder's state and a buffer for one record.
@@ -94,7 +100,10 @@ final class GlassesEngine: @unchecked Sendable {
             guard on != self.visible else { return }
             self.visible = on
             guard self.isRunning else { return }
-            if self.live != nil, let last = self.lastLive { self.drawLive(last); return }
+            if self.live != nil {  // video: blank while hidden; when shown, sync the video, then cover all in 16 levels
+                if on, let f = self.lastLive { self.drawLive(f); self.draw(f, keepLive: true) } else { sk_clear(); sk_flush() }
+                return
+            }
             guard let screen = self.screen else { return }
             sk_clear()
             if on { sk_draw(screen, Int32(self.dx), 0) }
@@ -145,14 +154,18 @@ final class GlassesEngine: @unchecked Sendable {
             case nil: return
             case .grey(let f): draw(f)
             case .live(let f): drawLive(f)
+            case .sharpen(let f, let generation): if generation == liveGeneration, live != nil { draw(f, keepLive: true) }
             }
         }
     }
 
-    private func draw(_ f: GrayFrame) {
-        last = f
+    /// keepLive: a sharpened live frame. The video's bitmap and the 16-level one both stay on the arms, so
+    /// switching between them sends only what changed (the video redraws only the parts that change, and the
+    /// rest still shows this sharper picture of the same content).
+    private func draw(_ f: GrayFrame, keepLive: Bool = false) {
+        if !keepLive { last = f }
         guard isRunning, f.width == width, f.height == height else { return }
-        stopLive()
+        if !keepLive { stopLive() }
         if screen == nil { screen = sk_create_bitmap(Int32(f.width), Int32(f.height)) }
         guard let screen else { return }
         f.pixels.withUnsafeBufferPointer {   // only the pixels that changed go over the air
@@ -169,6 +182,7 @@ final class GlassesEngine: @unchecked Sendable {
     private func drawLive(_ f: GrayFrame) {
         guard isRunning, f.width == width, f.height == height else { return }
         lastLive = f
+        guard visible else { return }  // shown again by setVisible
         if live == nil { startLive() }
         guard let l = live else { return draw(f) }  // no arena room: fall back to 16 levels
         let deadline = Date().addingTimeInterval(2)
@@ -177,12 +191,20 @@ final class GlassesEngine: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.008)
         }
         var bits = [UInt8](repeating: 0, count: width * height)
-        if visible { for i in bits.indices where f.pixels[i] >= 80 { bits[i] = 1 } }  // 80, not 128: keeps thin antialiased text whole
+        for i in bits.indices where f.pixels[i] >= 80 { bits[i] = 1 }  // 80, not 128: keeps thin antialiased text whole
         var n = 0
         guard let rec = bits.withUnsafeBufferPointer({
             sk_g1_video_encode(l.encoder, $0.baseAddress, 0, Self.recordMax, &n)
         }) else { return }  // too big for one record: wait for the next frame
         send(rec, n, l)
+        liveGeneration += 1
+        if let wait = sharpenAfter {
+            let generation = liveGeneration
+            queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, generation == self.liveGeneration else { return }
+                self.enqueue(.sharpen(f, generation))
+            }
+        }
     }
 
     private func send(_ rec: UnsafePointer<UInt8>, _ n: Int, _ l: Live) {
@@ -202,13 +224,16 @@ final class GlassesEngine: @unchecked Sendable {
     }
 
     private func startLive() {
-        // Take the 16-level picture off the panels and give its arena memory to the video.
+        // Blank the panels: the video sends only rows that change, so nothing old may stay on them.
         sk_clear()
         sk_flush()
-        if let screen { sk_unload_bitmap(screen); self.screen = nil }
         let stride = ((width + 7) / 8 + 3) & ~3, bitmapBytes = stride * height
-        let stateBytes = Int(sk_g1_video_state())
-        let base = sk_g1_alloc(UInt32(bitmapBytes + stateBytes + Self.recordMax))
+        let stateBytes = Int(sk_g1_video_state()), need = UInt32(bitmapBytes + stateBytes + Self.recordMax)
+        var base = sk_g1_alloc(need)
+        if base < 0, let screen {  // no room for both (about 185 of 256 KB): give up sharpening
+            sk_unload_bitmap(screen); self.screen = nil
+            base = sk_g1_alloc(need)
+        }
         guard base >= 0, let encoder = sk_g1_video_encoder_new(Int32(width), Int32(height)) else { return }
         let b = UInt32(base)
         // The decoder needs a zeroed bitmap: PackBits runs of 128 zeros, a few hundred bytes on the air.
@@ -224,15 +249,10 @@ final class GlassesEngine: @unchecked Sendable {
                     stride: stride, encoder: encoder)
     }
 
-    /// Clears the video's rows from the panels and frees its memory.
+    /// Frees the video's memory. The 16-level draw that follows covers the whole area, so nothing is erased first.
     private func stopLive() {
         guard let l = live else { return }
         live = nil
-        let zeros = [UInt8](repeating: 0, count: width * height)
-        var n = 0
-        if let rec = zeros.withUnsafeBufferPointer({ sk_g1_video_encode(l.encoder, $0.baseAddress, 0, Self.recordMax, &n) }) {
-            send(rec, n, l)
-        }
         sk_g1_video_encoder_free(l.encoder)
         sk_g1_free(l.base)
     }
@@ -293,9 +313,36 @@ final class Glasses: ObservableObject {
         status = .idle
     }
 
-    func show(_ frame: GrayFrame) { engine.show(frame) }
+    /// What the glasses show, for the app's preview: at most 6 updates a second.
+    @Published private(set) var preview: CGImage?
+    /// False while look-up mode hides the display.
+    @Published private(set) var shown = true
+    /// Live frames that stop changing for a second are redrawn in 16 levels.
+    @Published var sharpen = true { didSet { engine.setSharpen(after: sharpen ? 1.0 : nil) } }
+    private var previewAt = Date.distantPast
+    private var previewPending: GrayFrame?
+
+    func show(_ frame: GrayFrame) { engine.show(frame); updatePreview(frame) }
     /// Fast 1-bit path for moving screens: only the changed pixels, range-coded on the glasses.
-    func showLive(_ frame: GrayFrame) { engine.showLive(frame) }
+    func showLive(_ frame: GrayFrame) {
+        engine.showLive(frame)
+        var f = frame  // the preview shows what the glasses show: 1 bit, then sharpened when still
+        if !sharpen { f.pixels = f.pixels.map { $0 >= 80 ? 255 : 0 } }
+        updatePreview(f)
+    }
+
+    private func updatePreview(_ f: GrayFrame) {
+        let wait = 1.0 / 6 - Date().timeIntervalSince(previewAt)
+        if wait <= 0 { previewAt = Date(); preview = f.image; return }
+        if previewPending == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                guard let self, let p = self.previewPending else { return }
+                self.previewPending = nil
+                self.updatePreview(p)
+            }
+        }
+        previewPending = f
+    }
 
     /// Forget the paired arms (to use another pair).
     func forget() { disconnect(); engine.forgetGlasses() }
@@ -315,10 +362,12 @@ final class Glasses: ObservableObject {
         guard status == .ready else { return }
         if lookUp {
             shownByTilt = false
+            shown = false
             engine.setVisible(false)
             engine.watchPitch(low: -90, high: lookUpAngle)  // fires when looking up past the angle
         } else {
             engine.watchPitch(low: -90, high: 90)
+            shown = true
             engine.setVisible(true)
         }
     }
@@ -332,10 +381,21 @@ final class Glasses: ObservableObject {
             let up = pitch >= lookUpAngle
             guard up != shownByTilt else { return }
             shownByTilt = up
+            shown = up
             engine.setVisible(up)
             // 5° of hysteresis: hide below angle - 5, show again above the angle.
             engine.watchPitch(low: up ? lookUpAngle - 5 : -90, high: up ? 90 : lookUpAngle)
         default: break
         }
+    }
+}
+
+extension GrayFrame {
+    /// A grey CGImage of the frame (the preview tints it).
+    var image: CGImage? {
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 }

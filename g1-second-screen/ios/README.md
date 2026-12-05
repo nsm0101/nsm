@@ -3,7 +3,7 @@
 An iPhone app that turns Even Realities G1 glasses running ScouterKit's `g1v0` firmware into a second screen.
 It does the same job as the Android app **Vox** (prunewhip's fork, see `../README.md`), rebuilt for iOS.
 
-> **Status: a first version that has never been built.** The Bluetooth bridge (`Core/`) compiles and passes its tests against the real ScouterKit core, with both GCC and clang/libc++. The laptop helper (`server/g1-screen`) was tested on a virtual display. The Swift app has **not been compiled**: there is no Xcode here. Expect a few small fixes on the first build in Xcode, mostly around the Citadel and SwiftTerm APIs.
+> **Status: a first version that has never been built.** The Bluetooth bridge (`Core/`) compiles and passes its tests against the real ScouterKit core, with both GCC and clang/libc++. The laptop helper (`server/g1-screen`) was tested on a virtual display. The Swift app has **not been compiled**: there is no Xcode here (its files pass the Swift 6 parser on Linux, but the iOS frameworks can't be type-checked there). Expect a few small fixes on the first build in Xcode, mostly around the Citadel and SwiftTerm APIs.
 
 ## What it shows
 
@@ -57,7 +57,48 @@ These counts were measured on emulated arms at 540 × 471 (one packet is up to 2
 - **Fit the whole desktop** (a Settings switch) shows everything at once, shrunk 3–5× on a typical laptop.
   Good for seeing where windows are; for reading small text use Detail mode or Follow.
 - **Light themes** are inverted automatically (black is see-through on the G1).
+- **Sharpen when still** (on by default): a second after a Live picture stops moving, the same picture is
+  redrawn in 16 greys. The 1-bit and 16-level pictures both stay in the glasses' memory (about 185 of 256 KB),
+  so each switch sends only what changed: the parts that move go 1-bit again, and the rest stays sharp
+  (checked on the emulated arms).
 - Fast scrolling still costs a lot (about 2–3 fps). See the roadmap.
+
+## Staying connected
+
+- **Tailscale** (free for personal use) gives your computer one name that works at home, at work and on
+  cellular, with no router setup. Install it on the iPhone and the computer, sign both in to the same
+  account, and put the computer's Tailscale name (e.g. `my-laptop`) in Settings → Computer → Host.
+- **One connection:** the terminal, the laptop screen and alerts share one SSH login, each on its own
+  channel, so switching sources needs no new login.
+- **Back at once:** when the network changes (Wi-Fi to cellular, a new Wi-Fi), the app drops the old
+  connection and reconnects straight away, instead of waiting for it to time out. After more than 20 s in
+  the background (iOS cuts network connections there), it reconnects as soon as you open it. tmux keeps the
+  terminal's session, so you're back where you were.
+
+## Alerts on the glasses
+
+`server/g1-notify` puts a short alert at the top of the glasses for 6 s, over whatever is showing, and the
+phone gives a haptic tap. Install it next to `g1-screen`:
+```bash
+install -m 755 server/g1-notify ~/.local/bin/
+```
+Any script can use it:
+```bash
+make test && g1-notify "Tests passed" || g1-notify "Tests FAILED"
+```
+**Claude Code:** to see on the glasses when Claude needs you or has finished, add this to
+`~/.claude/settings.json` on the computer:
+```json
+{
+  "hooks": {
+    "Notification": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/g1-notify" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "~/.local/bin/g1-notify" }] }]
+  }
+}
+```
+With no text, `g1-notify` reads the hook's details and shows, for example, "nsm: Claude needs your
+permission to use Bash" or "nsm: Claude is done". Settings → Alerts → **Test alert** checks the glasses side.
+Keep patient details out of alerts.
 
 ## Build and run (on a Mac)
 
@@ -97,6 +138,7 @@ These counts were measured on emulated arms at 540 × 471 (one packet is up to 2
 | `App/Sources/Canvas.swift` | Greyscale drawing for the glasses' area (text, cards, images) |
 | `App/Sources/*Source.swift` | The screens |
 | `server/g1-screen` | Laptop helper: desktop → grey PNG stream on stdout |
+| `server/g1-notify` | Laptop helper: one-line alerts for the glasses (scripts, Claude Code hooks) |
 | `project.yml` | XcodeGen spec. Dependencies: Citadel (SSH, MIT), SwiftTerm (terminal emulator, MIT), SwiftNIO |
 
 ## Licences
@@ -114,4 +156,3 @@ An App Store build must include those licence texts. You'll find them in `../ven
 5. **Phone screen:** a ReplayKit broadcast extension that runs the Bluetooth link itself while broadcasting (it must stay under 50 MB), so no Mac is needed.
 6. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.
 7. **Faster scrolling:** spot a scroll on the laptop and send it as one `BLIT` move plus the new lines.
-8. **Sharpen when still:** show Live while things move, then switch to 16 greys after about 1 s with no change.

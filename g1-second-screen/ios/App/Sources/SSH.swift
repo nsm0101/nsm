@@ -1,6 +1,7 @@
 import Citadel
 import CryptoKit
 import Foundation
+import Network
 import NIOCore
 import NIOSSH
 
@@ -57,6 +58,50 @@ enum SSHKeys {
             authenticationMethod: .ed25519(username: s.user, privateKey: privateKey),
             hostKeyValidator: .custom(TrustOnFirstUse(host: "\(s.host):\(s.port)")),
             reconnect: .never)
+    }
+}
+
+/// One SSH connection per computer, shared by the terminal, the screen and alerts (each on its own
+/// channel), so switching sources needs no new login. When the network changes (Wi-Fi to cellular,
+/// a new Wi-Fi), every connection is dropped and `networkChanged` is posted, so sessions come back
+/// at once on the new path rather than waiting for a dead TCP connection to time out.
+/// With Tailscale on the phone and the computer, the computer's Tailscale name works on any network.
+actor SSHHub {
+    static let shared = SSHHub()
+    static let networkChanged = Notification.Name("g1.networkChanged")
+
+    private var clients: [Server: Task<SSHClient, Error>] = [:]
+    private let monitor = NWPathMonitor()
+    private var lastPath: String?
+
+    private init() {
+        monitor.pathUpdateHandler = { path in
+            let key = path.status == .satisfied ? path.availableInterfaces.map(\.name).joined(separator: ",") : "none"
+            Task { await SSHHub.shared.pathChanged(to: key) }
+        }
+        monitor.start(queue: DispatchQueue(label: "g1.network"))
+    }
+
+    /// The live connection to `s`, or a new one. Callers that ask at the same time share one login.
+    func client(for s: Server) async throws -> SSHClient {
+        if let t = clients[s], let c = try? await t.value, c.isConnected { return c }
+        let t = Task { try await SSHKeys.connect(s) }
+        clients[s] = t
+        do { return try await t.value } catch { clients[s] = nil; throw error }
+    }
+
+    /// Closes every connection: their channels end, and the sources reconnect.
+    func dropAll() async {
+        let old = clients.values
+        clients = [:]
+        for t in old { if let c = try? await t.value { try? await c.close() } }
+    }
+
+    private func pathChanged(to key: String) async {
+        defer { lastPath = key }
+        guard let last = lastPath, last != key else { return }
+        await dropAll()
+        if key != "none" { await MainActor.run { NotificationCenter.default.post(name: Self.networkChanged, object: nil) } }
     }
 }
 

@@ -1,54 +1,177 @@
 import SwiftUI
 
+/// One accent, the glasses' own phosphor green (kept below full saturation), on a green-tinted off-black.
+enum Theme {
+    static let accent = Color(red: 0.44, green: 0.82, blue: 0.60)
+    static let background = Color(red: 0.043, green: 0.058, blue: 0.051)
+    static let surface = Color(red: 0.085, green: 0.11, blue: 0.098)
+    static let line = Color(red: 0.44, green: 0.82, blue: 0.60).opacity(0.16)
+}
+
+enum Tab: Hashable { case glasses, terminal, code, settings }
+
 struct ContentView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var tab = Tab.glasses
+
+    var body: some View {
+        TabView(selection: $tab) {
+            NavigationStack { HomePanel() }
+                .tabItem { Label("Glasses", systemImage: "eyeglasses") }.tag(Tab.glasses)
+            NavigationStack { TerminalPanel(terminal: model.terminal, tab: $tab) }
+                .tabItem { Label("Terminal", systemImage: "apple.terminal") }.tag(Tab.terminal)
+            NavigationStack { CodePanel(code: model.code) }
+                .tabItem { Label("Code", systemImage: "waveform.path.ecg") }.tag(Tab.code)
+            NavigationStack { SettingsPanel() }
+                .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }.tag(Tab.settings)
+        }
+        .tint(Theme.accent)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Glasses (home)
+
+struct HomePanel: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var glasses: Glasses
 
     var body: some View {
-        TabView {
-            NavigationStack { home }.tabItem { Label("Glasses", systemImage: "eyeglasses") }
-            NavigationStack { TerminalPanel(terminal: model.terminal) }.tabItem { Label("Terminal", systemImage: "terminal") }
-            NavigationStack { CodePanel(code: model.code) }.tabItem { Label("Code", systemImage: "heart.text.square") }
-            NavigationStack { SettingsPanel() }.tabItem { Label("Settings", systemImage: "gear") }
-        }
-        .tint(.green)
-    }
-
-    private var home: some View {
-        Form {
+        List {
             Section {
-                HStack {
-                    Text(statusText).foregroundStyle(statusColor)
-                    Spacer()
-                    if glasses.status == .ready {
-                        Button("Disconnect", role: .destructive) { glasses.disconnect() }
-                    } else {
-                        Button("Connect") { glasses.connect() }.disabled(glasses.status == .connecting)
+                LensPreview()
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+            Section {
+                SourceStrip()
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            } footer: {
+                Text("On the glasses: hold the right TouchBar for the next screen, the left one to go back.")
+            }
+            if let a = model.alert {
+                Section {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "bell.badge").foregroundStyle(Theme.accent)
+                        Text(a.text).lineLimit(2)
+                        Spacer(minLength: 8)
+                        Text(a.at, style: .relative).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                } header: { header("Last alert") }
+            }
+            Section {
+                LabeledContent {
+                    Slider(value: $glasses.brightness, in: 0...42, step: 1)
+                } label: {
+                    Label("Brightness", systemImage: "sun.max")
+                }
+                Toggle(isOn: $glasses.lookUp) { Label("Only when I look up", systemImage: "arrow.up.circle") }
+                if glasses.lookUp {
+                    Stepper(value: $glasses.lookUpAngle, in: 5...40) {
+                        Text("Look-up angle  ") + Text("\(glasses.lookUpAngle)°").monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
-                if let l = glasses.battery[0], let r = glasses.battery[1] { Text("Battery: left \(l)%, right \(r)%") }
-            } footer: {
-                Text("First time: put the glasses in the open charging case, then Connect and accept iOS's pairing request.")
-            }
-            Section("Showing") {
-                Picker("Source", selection: $model.kind) {
-                    ForEach(AppModel.Kind.allCases) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            Section("Display") {
-                LabeledContent("Brightness") { Slider(value: $glasses.brightness, in: 0...42, step: 1) }
-                Toggle("Only when I look up", isOn: $glasses.lookUp)
-                if glasses.lookUp { Stepper("Look-up angle: \(glasses.lookUpAngle)°", value: $glasses.lookUpAngle, in: 5...40) }
-                Toggle("Title cards when switching", isOn: $model.transitions)
-            }
+                Toggle(isOn: $model.transitions) { Label("Title cards when switching", systemImage: "rectangle.on.rectangle") }
+            } header: { header("Display") }
             ScreenSettings(screen: model.screen)
-            Section("Notes") {
+            Section {
                 NotesEditor(notes: model.notes)
+            } header: { header("Notes and prompter") }
+        }
+        .themed()
+        .navigationTitle("Glasses")
+        .toolbar {
+            if glasses.status == .ready {
+                Menu {
+                    Button("Disconnect", systemImage: "bolt.horizontal") { glasses.disconnect() }
+                    Button("Forget these glasses", systemImage: "trash", role: .destructive) { glasses.forget() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
             }
         }
-        .navigationTitle("G1 Second Screen")
+    }
+}
+
+/// What the glasses show right now, as the wearer sees it: green light, black see-through.
+struct LensPreview: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var glasses: Glasses
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(RadialGradient(colors: [Color(white: 0.07), .black], center: .center, startRadius: 10, endRadius: 260))
+            if glasses.status == .ready, let img = glasses.preview {
+                Image(decorative: img, scale: 1)
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fit)
+                    .colorMultiply(Theme.accent)
+                    .shadow(color: Theme.accent.opacity(0.35), radius: 6)
+                    .padding(12)
+                    .opacity(glasses.shown ? 1 : 0.18)
+                    .animation(.easeOut(duration: 0.25), value: glasses.shown)
+                if !glasses.shown {
+                    Label("Hidden until you look up", systemImage: "eye.slash")
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+            } else {
+                connectPrompt
+            }
+        }
+        .aspectRatio(540.0 / 471.0, contentMode: .fit)
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Theme.line))
+        .overlay(alignment: .topLeading) { statusChip.padding(12) }
+        .overlay(alignment: .bottomTrailing) { battery.padding(14) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Glasses preview, \(statusText)")
+    }
+
+    @ViewBuilder private var connectPrompt: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "eyeglasses").font(.system(size: 40, weight: .light)).foregroundStyle(Theme.accent.opacity(0.8))
+            if case .failed(let e) = glasses.status {
+                Text(e).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(3)
+            } else {
+                Text("Open the charging case nearby, then connect.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            Button {
+                glasses.connect()
+            } label: {
+                Text(glasses.status == .connecting ? "Connecting…" : isFailed ? "Try again" : "Connect glasses")
+                    .font(.body.weight(.semibold))
+                    .frame(minWidth: 170)
+            }
+            .buttonStyle(.borderedProminent)
+            .foregroundStyle(.black)
+            .disabled(glasses.status == .connecting)
+        }
+        .padding(28)
+    }
+
+    private var isFailed: Bool { if case .failed = glasses.status { true } else { false } }
+
+    private var statusChip: some View {
+        HStack(spacing: 6) {
+            Circle().fill(statusColor).frame(width: 7, height: 7)
+            Text(glasses.status == .ready ? model.source.title : statusText)
+                .font(.caption.weight(.semibold).monospaced())
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    @ViewBuilder private var battery: some View {
+        if glasses.status == .ready, let l = glasses.battery[0], let r = glasses.battery[1] {
+            Text("L \(l)%  R \(r)%")
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var statusText: String {
@@ -56,16 +179,56 @@ struct ContentView: View {
         case .idle: "Not connected"
         case .connecting: "Connecting…"
         case .ready: "Connected"
-        case .failed(let e): e
+        case .failed: "Connection failed"
         }
     }
 
     private var statusColor: Color {
         switch glasses.status {
-        case .ready: .green
-        case .failed: .red
-        default: .secondary
+        case .ready: Theme.accent
+        case .connecting: .yellow.opacity(0.8)
+        case .failed: .red.opacity(0.85)
+        case .idle: .gray
         }
+    }
+}
+
+/// The sources as tiles: one tap shows it on the glasses.
+struct SourceStrip: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(AppModel.Kind.allCases) { k in
+                    let on = model.kind == k
+                    Button {
+                        withAnimation(.spring(duration: 0.3)) { model.kind = k }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Image(systemName: k.symbol).font(.title3.weight(.medium))
+                            Text(k.rawValue).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        }
+                        .frame(width: 96, alignment: .leading)
+                        .padding(14)
+                        .background(on ? Theme.accent : Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .foregroundStyle(on ? Color.black : Color.primary)
+                    }
+                    .buttonStyle(Pressable())
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .sensoryFeedback(.selection, trigger: model.kind)
+    }
+}
+
+struct Pressable: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.2), value: configuration.isPressed)
     }
 }
 
@@ -74,14 +237,53 @@ struct NotesEditor: View {
     @State private var text = ""
 
     var body: some View {
-        TextEditor(text: $text).frame(minHeight: 120).font(.body.monospaced())
-        Button("Show on glasses") { AppModel.shared.showText(text) }
+        TextEditor(text: $text)
+            .frame(minHeight: 120)
+            .font(.callout.monospaced())
+            .scrollContentBackground(.hidden)
+        Button("Show on glasses", systemImage: "arrow.up.forward.square") { AppModel.shared.showText(text) }
+            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .onAppear { text = notes.text }
     }
 }
 
+struct ScreenSettings: View {
+    @ObservedObject var screen: ScreenSource
+    @EnvironmentObject var glasses: Glasses
+    @State private var window = ""
+
+    var body: some View {
+        Section {
+            Picker("Quality", selection: $screen.live) {
+                Text("Live").tag(true)
+                Text("Detail").tag(false)
+            }
+            .pickerStyle(.segmented)
+            if screen.live {
+                Toggle(isOn: $glasses.sharpen) { Label("Sharpen when still", systemImage: "scope") }
+            }
+            Toggle(isOn: $screen.fit) { Label("Fit the whole desktop", systemImage: "arrow.down.right.and.arrow.up.left") }
+            TextField("Window, e.g. iPhone Mirroring", text: $window)
+                .disabled(screen.fit)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { screen.window = window }
+                .onAppear { window = screen.window }
+        } header: {
+            header("Laptop screen")
+        } footer: {
+            Text(screen.live
+                 ? "Live moves at up to 20 fps in 1 bit. With Sharpen on, it switches to 16 greys a second after the picture stops moving. With no window, it follows the mouse at full size."
+                 : "Detail shows 16 greys at a few frames a second. Best with Fit, where text is small.")
+        }
+    }
+}
+
+// MARK: - Terminal
+
 struct TerminalPanel: View {
     @ObservedObject var terminal: TerminalSource
+    @Binding var tab: Tab
     @EnvironmentObject var model: AppModel
     @State private var line = ""
     @FocusState private var focused: Bool
@@ -91,32 +293,62 @@ struct TerminalPanel: View {
                                              ("→", [27, 91, 67]), ("⇧⇥", [27, 91, 90])]
 
     var body: some View {
-        Form {
-            Section {
-                Text(terminal.state).font(.caption.monospaced())
-                if let s = model.servers.first {
-                    Button("Connect to \(s.name)") { terminal.connect(s); model.kind = .terminal }
-                } else {
-                    Text("Add a computer in Settings first.")
-                }
-            }
-            Section("Type") {
-                TextField("command, then return", text: $line)
-                    .font(.body.monospaced())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focused)
-                    .onSubmit { terminal.send(line + "\r"); line = ""; focused = true }
-                ScrollView(.horizontal) {
-                    HStack {
-                        ForEach(keys, id: \.0) { k in Button(k.0) { terminal.send(bytes: k.1) }.buttonStyle(.bordered) }
+        Group {
+            if let s = model.servers.first {
+                List {
+                    Section {
+                        HStack(spacing: 10) {
+                            Circle().fill(connected ? Theme.accent : .gray).frame(width: 8, height: 8)
+                            Text(terminal.state).font(.callout.monospaced()).lineLimit(1)
+                            Spacer()
+                            Button(connected ? "Show" : "Connect") {
+                                if !connected { terminal.connect(s) }
+                                model.kind = .terminal
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } header: { header(s.name) }
+                    Section {
+                        TextField("Command, then return", text: $line)
+                            .font(.body.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focused)
+                            .onSubmit { terminal.send(line + "\r"); line = ""; focused = true }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(keys, id: \.0) { k in
+                                    Button(k.0) { terminal.send(bytes: k.1) }
+                                        .font(.callout.monospaced().weight(.medium))
+                                        .padding(.horizontal, 14).padding(.vertical, 9)
+                                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .buttonStyle(Pressable())
+                                }
+                            }
+                        }
+                    } header: { header("Type") } footer: {
+                        Text("A Bluetooth keyboard types straight into the terminal while this tab is open.")
                     }
                 }
+                .themed()
+            } else {
+                ContentUnavailableView {
+                    Label("No computer yet", systemImage: "laptopcomputer")
+                } description: {
+                    Text("Add your laptop in Settings. The terminal then shows on the glasses and reconnects by itself.")
+                } actions: {
+                    Button("Add a computer") { tab = .settings }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+                }
+                .background(Theme.background)
             }
         }
         .navigationTitle("Terminal")
     }
+
+    private var connected: Bool { terminal.state.contains("@") }
 }
+
+// MARK: - Code timer
 
 struct CodePanel: View {
     let code: CodeSource
@@ -125,78 +357,106 @@ struct CodePanel: View {
     @State private var log = ""
 
     var body: some View {
-        Form {
+        List {
             Section {
-                Stepper("Weight: \(kg.formatted()) kg", value: $kg, in: 1...120, step: 1)
-                    .onChange(of: kg) { _, v in code.kg = v }
-                Button("Start code on glasses") { code.kg = kg; code.start(); model.kind = .code }
-                Button("End and show log") { code.end(); log = code.transcript }
+                HStack {
+                    Text("Weight")
+                    Spacer()
+                    Text("\(kg.formatted()) kg").font(.title2.weight(.semibold).monospacedDigit())
+                    Stepper("Weight", value: $kg, in: 1...120, step: 1).labelsHidden()
+                }
+                .onChange(of: kg) { _, v in code.kg = v }
+                Button("Start code on glasses", systemImage: "play.fill") { code.kg = kg; code.start(); model.kind = .code }
+                    .font(.body.weight(.semibold))
+                Button("End and show log", systemImage: "stop") { code.end(); log = code.transcript }
             } footer: {
                 Text("Simulation and teaching only. Doses follow the CloseDose PALS simulator; confirm with your institution's resources. TouchBar: tap check · double epi · triple shock.")
             }
             if !log.isEmpty {
-                Section("Log") {
+                Section {
                     Text(log).font(.caption.monospaced()).textSelection(.enabled)
                     ShareLink(item: log)
-                }
+                } header: { header("Log") }
             }
         }
+        .themed()
         .navigationTitle("Code timer")
     }
 }
 
+// MARK: - Settings
+
 struct SettingsPanel: View {
     @EnvironmentObject var model: AppModel
     @State private var draft = Server()
+    @State private var saved = false
+
+    private var valid: Bool {
+        !draft.host.trimmingCharacters(in: .whitespaces).isEmpty && !draft.user.isEmpty && (1...65535).contains(draft.port)
+    }
 
     var body: some View {
-        Form {
-            Section("Computer (SSH)") {
-                TextField("Name", text: $draft.name)
-                TextField("Host or IP", text: $draft.host).textInputAutocapitalization(.never)
-                TextField("User", text: $draft.user).textInputAutocapitalization(.never)
-                TextField("Port", value: $draft.port, format: .number)
-                TextField("Command after login", text: $draft.command).textInputAutocapitalization(.never)
-                Button("Save") { model.servers = [draft] }
-            }
+        List {
             Section {
-                Text(SSHKeys.publicKeyLine).font(.caption2.monospaced()).textSelection(.enabled)
+                TextField("Name", text: $draft.name)
+                TextField("Host, e.g. my-laptop (Tailscale) or 192.168.1.20", text: $draft.host)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                TextField("User", text: $draft.user).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Port", value: $draft.port, format: .number.grouping(.never)).keyboardType(.numberPad)
+                TextField("Command after login", text: $draft.command)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().font(.body.monospaced())
+                Button(saved ? "Saved" : "Save", systemImage: saved ? "checkmark" : "square.and.arrow.down") {
+                    model.servers = [draft]
+                    saved = true
+                }
+                .disabled(!valid || saved)
+                .sensoryFeedback(.success, trigger: saved) { _, new in new }
+            } header: {
+                header("Computer")
+            } footer: {
+                Text("With Tailscale on this phone and the computer, use the computer's Tailscale name: it works at home, at work and on cellular, with no router setup. One connection carries the terminal, the screen and alerts.")
+            }
+            .onChange(of: draft) { _, _ in saved = false }
+            Section {
+                Text(SSHKeys.publicKeyLine).font(.caption2.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
                 ShareLink(item: SSHKeys.publicKeyLine) { Label("Share public key", systemImage: "key") }
             } header: {
-                Text("This phone's key")
+                header("This phone's key")
             } footer: {
-                Text("Add it to ~/.ssh/authorized_keys on the computer. For the laptop screen, also install server/g1-screen there.")
+                Text("Add it to ~/.ssh/authorized_keys on the computer. For the laptop screen and alerts, also install server/g1-screen and server/g1-notify there.")
             }
             Section {
-                Button("Forget these glasses", role: .destructive) { model.glasses.forget() }
+                Button("Test alert on the glasses", systemImage: "bell") { model.show(alert: "Test: alerts reach your glasses") }
+            } header: {
+                header("Alerts")
+            } footer: {
+                Text("Any script on the computer can run g1-notify \"text\". Claude Code can call it when it needs you or finishes: see the iOS README.")
+            }
+            Section {
+                Button("Forget these glasses", systemImage: "trash", role: .destructive) { model.glasses.forget() }
             }
         }
+        .themed()
         .navigationTitle("Settings")
-        .onAppear { draft = model.servers.first ?? Server() }
+        .onAppear {
+            draft = model.servers.first ?? Server()
+            saved = model.servers.first != nil
+        }
     }
 }
 
-struct ScreenSettings: View {
-    @ObservedObject var screen: ScreenSource
-    @State private var window = ""
+// MARK: - Shared styling
 
-    var body: some View {
-        Section {
-            Picker("Laptop screen", selection: $screen.live) {
-                Text("Live").tag(true)
-                Text("Detail").tag(false)
-            }
-            .pickerStyle(.segmented)
-            Toggle("Fit the whole desktop", isOn: $screen.fit)
-            TextField("Window (empty: follow the mouse)", text: $window)
-                .disabled(screen.fit)
-                .textInputAutocapitalization(.never)
-                .onSubmit { screen.window = window }
-                .onAppear { window = screen.window }
-        } header: {
-            Text("Laptop screen")
-        } footer: {
-            Text("Live is 1-bit at up to 20 fps; Detail is 16 greys at a few fps. Window \"iPhone Mirroring\" shows your iPhone through a Mac. Fit shows everything at once, but small text is hard to read: Detail helps.")
-        }
+/// Section headers in sentence case, not iOS's default all caps.
+func header(_ s: String) -> some View {
+    Text(s).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(nil)
+}
+
+extension View {
+    /// The app's surfaces: a green-tinted off-black page.
+    func themed() -> some View {
+        listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
     }
 }

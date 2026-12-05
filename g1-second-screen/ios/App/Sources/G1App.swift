@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct G1App: App {
     @StateObject private var model = AppModel.shared
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
@@ -16,5 +17,6 @@ struct G1App: App {
                     }
                 }
         }
+        .onChange(of: phase) { _, p in model.scene(p) }
     }
 }

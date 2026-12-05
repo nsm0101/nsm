@@ -32,6 +32,10 @@ final class TerminalSource: GlassesSource, TerminalDelegate, ObservableObject {
         session = Task { await run(s) }
     }
 
+    /// Reconnects at once, skipping the backoff (after a network change or a long time in the background).
+    /// tmux on the computer keeps the session, so this picks up where it was.
+    func reconnect() { if session != nil, let server { connect(server) } }
+
     func disconnect() { session?.cancel(); session = nil; writer = nil; state = "not connected"; changed?() }
 
     /// Keys from the phone (a hardware keyboard, the on-screen field or the key row).
@@ -49,7 +53,7 @@ final class TerminalSource: GlassesSource, TerminalDelegate, ObservableObject {
         while !Task.isCancelled {
             state = "connecting to \(s.host)…"; changed?()
             do {
-                let client = try await SSHKeys.connect(s)
+                let client = try await SSHHub.shared.client(for: s)
                 attempt = 0
                 let pty = SSHChannelRequestEvent.PseudoTerminalRequest(
                     wantReply: true, term: "xterm-256color", terminalCharacterWidth: cols, terminalRowHeight: rows,
@@ -67,7 +71,6 @@ final class TerminalSource: GlassesSource, TerminalDelegate, ObservableObject {
                         await MainActor.run { self.terminal.feed(byteArray: bytes); self.changed?() }
                     }
                 }
-                try? await client.close()
                 state = "session ended"
             } catch {
                 state = error.localizedDescription
