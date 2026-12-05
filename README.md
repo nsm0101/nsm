@@ -18,6 +18,12 @@ via GitHub Pages.
 | POCUS Deck | `pocus-presentation.html` | Pass the Pointer pediatric POCUS teaching slides |
 | Donate | `donation.html` | Ways to support the project |
 
+## Divisions
+
+| Folder | Purpose |
+|--------|---------|
+| `g1-second-screen/` | Custom firmware + host app that turns Even Realities G1 glasses into a PC second screen (see its README) |
+
 ## Styling
 
 The site uses the CloseDose teal color scheme (`#0f2c2a` dark, `#24a687` bright)
