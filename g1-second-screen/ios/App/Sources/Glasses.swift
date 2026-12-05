@@ -177,7 +177,7 @@ final class GlassesEngine: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.008)
         }
         var bits = [UInt8](repeating: 0, count: width * height)
-        if visible { for i in bits.indices where f.pixels[i] >= 128 { bits[i] = 1 } }
+        if visible { for i in bits.indices where f.pixels[i] >= 80 { bits[i] = 1 }  // low: keeps thin antialiased text whole }
         var n = 0
         guard let rec = bits.withUnsafeBufferPointer({
             sk_g1_video_encode(l.encoder, $0.baseAddress, 0, Self.recordMax, &n)
