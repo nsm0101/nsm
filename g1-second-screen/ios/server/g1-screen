@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""g1-screen WIDTH HEIGHT FPS [options]: part of this computer's screen as a stream of grey PNGs on stdout,
+WIDTH x HEIGHT each, at most FPS a second, for the G1 Second Screen iOS app over SSH. Unchanged frames are
+skipped. macOS and Linux (X11).
+
+What to show (the glasses have 540 x 471 pixels: a whole 1080p desktop shrunk that small is unreadable):
+  --follow            a window around the mouse that pans only when the mouse nears its edge (default)
+  --window NAME       one window, by app or title (e.g. "iPhone Mirroring", "Terminal", "Code")
+  --whole             the whole screen, shrunk to fit (iOS app: "Fit the whole desktop")
+  --zoom Z            screen pixels per glasses pixel for --follow (1 = 1:1, sharpest; 1.5 shows more)
+  --invert auto|on|off  black is see-through on the G1: auto inverts light screens (default)
+
+The mouse pointer is drawn in (screen captures leave it out). While it runs, lines on stdin change the
+view at once, with no restart (the app's tap-to-zoom):  v whole | v follow ZOOM | v window NAME.  p on | p off pauses capture.
+`g1-screen --check` reports what's installed and allowed, for the app's setup checklist.
+
+Needs: pip install --user mss pillow; on macOS also pyobjc-framework-Quartz (mouse, windows) and Screen
+Recording permission for sshd; on Linux xdotool. Install: copy to ~/.local/bin, chmod +x."""
+import argparse
+import hashlib
+import io
+import os
+import platform
+import select
+import shutil
+import subprocess
+import sys
+import time
+
+# On a Mac, the native helper (g1-mac, built by the app's installer) does the job: ScreenCaptureKit is
+# faster, sends frames only on change, and is the capture API macOS supports. G1_PYTHON=1 keeps Python.
+if platform.system() == "Darwin" and not os.environ.get("G1_PYTHON") and shutil.which("g1-mac"):
+    native = shutil.which("g1-mac")
+    rest = [a for a in sys.argv[1:] if a != "--check"]
+    os.execv(native, [native, "check"] if "--check" in sys.argv else [native, "screen", *rest])
+
+# Over SSH on Linux there is no DISPLAY: use the desktop's (an X11 session; Wayland can't be captured).
+if platform.system() == "Linux" and not os.environ.get("DISPLAY"):
+    os.environ["DISPLAY"] = ":0"
+    if os.path.exists(os.path.expanduser("~/.Xauthority")):
+        os.environ.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
+
+
+def check() -> int:
+    """`g1-screen --check`: what the iOS app's setup checklist needs to know, one key=value a line."""
+    mac = platform.system() == "Darwin"
+    print(f"os={platform.system()}")
+    missing = []
+    for module, package in [("mss", "mss"), ("PIL", "pillow")] + ([("Quartz", "pyobjc-framework-Quartz"),
+                            ("ApplicationServices", "pyobjc-framework-ApplicationServices")] if mac else []):
+        try:
+            __import__(module)
+        except ImportError:
+            missing.append(package)
+    print("deps=" + ("ok" if not missing else "missing " + " ".join(missing)))
+    for tool in ("g1-input", "g1-notify"):
+        print(f"{tool}={'ok' if shutil.which(tool) else 'missing'}")
+    if mac:
+        try:
+            import Quartz as Q
+            print("screen=" + ("ok" if Q.CGPreflightScreenCaptureAccess() else "denied"))
+        except (ImportError, AttributeError):
+            print("screen=unknown")
+        try:
+            from ApplicationServices import AXIsProcessTrusted
+            print("input=" + ("ok" if AXIsProcessTrusted() else "denied"))
+        except ImportError:
+            print("input=unknown")
+    else:
+        print("screen=" + ("ok" if os.environ.get("XDG_SESSION_TYPE") != "wayland" else "wayland"))
+        print("input=" + ("ok" if shutil.which("xdotool") else "missing xdotool"))
+    return 0
+
+
+if __name__ == "__main__" and "--check" in sys.argv:
+    sys.exit(check())
+
+import mss  # noqa: E402  (after --check, which must work without them)
+from PIL import Image, ImageDraw, ImageOps, ImageStat  # noqa: E402
+
+try:
+    import Quartz  # macOS
+except ImportError:
+    Quartz = None
+
+
+def mouse():
+    """The mouse in screen coordinates (points on macOS), or None."""
+    if Quartz:
+        p = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        return p.x, p.y
+    try:
+        out = subprocess.run(["xdotool", "getmouselocation", "--shell"], capture_output=True, text=True, timeout=0.3).stdout
+        d = dict(line.split("=", 1) for line in out.split())
+        return int(d["X"]), int(d["Y"])
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def window(name):
+    """(left, top, width, height) of the first visible window whose app or title contains name."""
+    name = name.lower()
+    if Quartz:
+        opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+        for w in Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []:
+            label = f"{w.get('kCGWindowOwnerName', '')} {w.get('kCGWindowName', '')}".lower()
+            b = w.get("kCGWindowBounds", {})
+            if name in label and b.get("Width", 0) > 50:
+                return int(b["X"]), int(b["Y"]), int(b["Width"]), int(b["Height"])
+        return None
+    try:
+        ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", name], capture_output=True, text=True,
+                             timeout=0.5).stdout.split()
+        if ids:
+            out = subprocess.run(["xdotool", "getwindowgeometry", "--shell", ids[0]], capture_output=True, text=True,
+                                 timeout=0.5).stdout
+            d = dict(line.split("=", 1) for line in out.split())
+            return int(d["X"]), int(d["Y"]), int(d["WIDTH"]), int(d["HEIGHT"])
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+class Follow:
+    """A view box that stays still while the mouse moves inside its middle 60%, so frames stay the same and
+    cost nothing to send, and pans just enough when the mouse leaves it."""
+
+    def __init__(self, mon, w, h, m=None):
+        self.mon, self.w, self.h = mon, w, h
+        self.x, self.y = mon["left"], mon["top"]
+        if m:  # start centred on the mouse
+            self.x, self.y = m[0] - w / 2, m[1] - h / 2
+
+    def box(self, m):
+        if m:
+            mx, my = m
+            for axis, size, pos in (("x", self.w, mx), ("y", self.h, my)):
+                lo = getattr(self, axis) + size * 0.2
+                hi = getattr(self, axis) + size * 0.8
+                if pos < lo:
+                    setattr(self, axis, getattr(self, axis) - (lo - pos))
+                elif pos > hi:
+                    setattr(self, axis, getattr(self, axis) + (pos - hi))
+        mon = self.mon
+        self.x = min(max(self.x, mon["left"]), mon["left"] + mon["width"] - self.w)
+        self.y = min(max(self.y, mon["top"]), mon["top"] + mon["height"] - self.h)
+        return {"left": int(self.x), "top": int(self.y), "width": int(self.w), "height": int(self.h)}
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("width", type=int)
+    p.add_argument("height", type=int)
+    p.add_argument("fps", type=float)
+    view = p.add_mutually_exclusive_group()
+    view.add_argument("--follow", action="store_true")
+    view.add_argument("--window")
+    view.add_argument("--whole", action="store_true")
+    p.add_argument("--zoom", type=float, default=1.0)
+    p.add_argument("--invert", choices=["auto", "on", "off"], default="auto")
+    p.add_argument("--monitor", type=int, default=1)
+    a = p.parse_args()
+    view = ("whole", None) if a.whole else ("window", a.window) if a.window else ("follow", a.zoom)
+    out, last, period = sys.stdout.buffer, b"", 1 / max(a.fps, 0.1)
+    control = Control()
+    with (getattr(mss, "MSS", None) or mss.mss)() as shot:
+        mon = shot.monitors[a.monitor]
+        probe = shot.grab({"left": mon["left"], "top": mon["top"], "width": 64, "height": 64})
+        scale = probe.size[0] / 64  # screen pixels per screen coordinate (2 on a Retina Mac)
+
+        def follower(zoom, m=None):
+            return Follow(mon, min(mon["width"], a.width * zoom / scale), min(mon["height"], a.height * zoom / scale), m)
+
+        follow = follower(a.zoom)
+        paused = False
+        if Quartz and hasattr(Quartz, "CGPreflightScreenCaptureAccess") and not Quartz.CGPreflightScreenCaptureAccess():
+            print("g1-screen: allow Screen Recording for sshd-keygen-wrapper (System Settings, Privacy & Security)",
+                  file=sys.stderr, flush=True)
+        while True:
+            start = time.monotonic()
+            m = mouse()
+            for new in control.views():
+                if new[0] == "pause":
+                    paused = new[1]
+                    continue
+                view = new
+                if view[0] == "follow":
+                    follow = follower(view[1], m)
+            if paused:
+                last = b""  # send a fresh frame when shown again
+                time.sleep(0.1)
+                continue
+            if view[0] == "whole":
+                box = mon
+            elif view[0] == "window":
+                w = window(view[1])
+                box = {"left": w[0], "top": w[1], "width": w[2], "height": w[3]} if w else mon
+            else:
+                box = follow.box(m)
+            g = shot.grab(box)
+            img = Image.frombytes("RGB", g.size, g.rgb).convert("L")
+            if a.invert == "on" or (a.invert == "auto" and ImageStat.Stat(img).mean[0] > 128):
+                img = ImageOps.invert(img)
+            k = min(a.width / img.width, a.height / img.height)  # fit, up or down
+            if abs(k - 1) > 0.01:  # zoomed in: whole pixels doubled stay crisp; zoomed out: smooth
+                img = img.resize((round(img.width * k), round(img.height * k)),
+                                 Image.Resampling.NEAREST if k > 1 else Image.Resampling.LANCZOS)
+            if m:
+                pointer(img, (m[0] - box["left"]) * img.width / box["width"], (m[1] - box["top"]) * img.height / box["height"])
+            digest = hashlib.blake2b(img.tobytes(), digest_size=16).digest()
+            if digest != last:
+                last = digest
+                buf = io.BytesIO()
+                img.save(buf, "PNG", compress_level=1)
+                try:
+                    out.write(buf.getvalue())
+                    out.flush()
+                except BrokenPipeError:
+                    return 0
+            time.sleep(max(0.0, period - (time.monotonic() - start)))
+
+
+def pointer(img, x, y):
+    """An arrow at the mouse, bright with a dark edge, the same size at any zoom."""
+    if not (0 <= x < img.width and 0 <= y < img.height):
+        return
+    pts = [(0, 0), (0, 17), (4.5, 13), (8, 20), (10.5, 19), (7, 12), (12.5, 12)]
+    ImageDraw.Draw(img).polygon([(x + px, y + py) for px, py in pts], fill=255, outline=0)
+
+
+class Control:
+    """View changes from the app on stdin, read without waiting."""
+
+    def __init__(self):
+        self.fd, self.buf, self.open = sys.stdin.fileno(), b"", not sys.stdin.isatty()
+
+    def views(self):
+        while self.open and select.select([self.fd], [], [], 0)[0]:
+            chunk = os.read(self.fd, 4096)
+            if not chunk:
+                self.open = False
+                break
+            self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        for line in lines:
+            parts = line.decode(errors="replace").strip().split(maxsplit=2)
+            if len(parts) == 2 and parts[0] == "p":  # p on | p off: pause while the glasses hide the screen
+                yield ("pause", parts[1] == "on")
+            elif len(parts) >= 2 and parts[0] == "v":
+                if parts[1] == "whole":
+                    yield ("whole", None)
+                elif parts[1] == "window" and len(parts) == 3:
+                    yield ("window", parts[2])
+                elif parts[1] == "follow":
+                    try:
+                        yield ("follow", max(0.25, min(4.0, float(parts[2]) if len(parts) == 3 else 1.0)))
+                    except ValueError:
+                        pass
+
+if __name__ == "__main__":
+    sys.exit(main())
