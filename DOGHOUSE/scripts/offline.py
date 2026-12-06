@@ -7,7 +7,7 @@ page = (dist / "index.html").read_text()
 for name in ("style.css", "activities.css"):
     page = page.replace(f'<link rel="stylesheet" href="{name}">',
                         "<style>" + (dist / name).read_text() + "</style>")
-for name in ("world.js", "activities.js", "game.js"):
+for name in ("world.js", "activities.js", "cast.js", "game.js"):
     script = (dist / name).read_text()
     if name == "game.js":
         for side in ("front", "back"):
