@@ -60,7 +60,7 @@ struct HomePanel: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             } footer: {
-                Text("On the glasses: hold the right TouchBar for the next screen, the left one to go back.")
+                Text("On the glasses: hold the right TouchBar for the next screen, the left one to go back. Siri, Shortcuts and the Action button can switch screens and pause too.")
             }
             if let a = model.alert {
                 Section {
@@ -78,6 +78,7 @@ struct HomePanel: View {
                 } label: {
                     Label("Brightness", systemImage: "sun.max")
                 }
+                Toggle(isOn: $glasses.paused) { Label("Pause", systemImage: "pause.circle") }
                 Toggle(isOn: $glasses.lookUp) { Label("Only when I look up", systemImage: "arrow.up.circle") }
                 if glasses.lookUp {
                     Stepper(value: $glasses.lookUpAngle, in: 5...40) {
@@ -87,6 +88,7 @@ struct HomePanel: View {
                 Toggle(isOn: $model.transitions) { Label("Title cards when switching", systemImage: "rectangle.on.rectangle") }
             } header: { header("Display") }
             ScreenSettings(screen: model.screen)
+            ReaderSettings(reader: model.reader)
             Section {
                 NotesEditor(notes: model.notes)
             } header: { header("Notes and prompter") }
@@ -126,7 +128,7 @@ struct LensPreview: View {
                     .opacity(glasses.shown ? 1 : 0.18)
                     .animation(.easeOut(duration: 0.25), value: glasses.shown)
                 if !glasses.shown {
-                    Label("Hidden until you look up", systemImage: "eye.slash")
+                    Label(glasses.paused ? "Paused" : "Hidden until you look up", systemImage: "eye.slash")
                         .font(.footnote.weight(.medium))
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .background(.ultraThinMaterial, in: Capsule())
@@ -292,6 +294,25 @@ struct ScreenSettings: View {
     }
 }
 
+struct ReaderSettings: View {
+    @ObservedObject var reader: ReaderSource
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Section {
+            Picker("Text size", selection: $reader.size) {
+                ForEach(ReaderSource.sizes.indices, id: \.self) { i in Text("\(Int(ReaderSource.sizes[i]))").tag(i) }
+            }
+            .pickerStyle(.segmented)
+            Button("Show the reader", systemImage: "text.viewfinder") { model.kind = .reader }
+        } header: {
+            header("Reader (Mac)")
+        } footer: {
+            Text("Shows the text you're working in on the Mac, in the glasses' own type: sharp at any size and light on the link. Tap the TouchBar for bigger type, double-tap for smaller.")
+        }
+    }
+}
+
 // MARK: - Terminal
 
 struct TerminalPanel: View {
@@ -307,7 +328,7 @@ struct TerminalPanel: View {
 
     var body: some View {
         Group {
-            if let s = model.servers.first {
+            if let s = model.server {
                 List {
                     Section {
                         HStack(spacing: 10) {
@@ -386,6 +407,20 @@ struct LaptopPanel: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 240)
+            }
+        }
+        .toolbar {
+            if model.servers.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Computer", selection: $model.currentID) {
+                            ForEach(model.servers) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                    } label: {
+                        Image(systemName: "laptopcomputer.and.arrow.down")
+                    }
+                    .accessibilityLabel("Switch computer")
+                }
             }
         }
         .onAppear { show(mode) }
@@ -471,6 +506,28 @@ struct SettingsPanel: View {
                     Text("Computers with Remote Login on. Tap one, then add your user name on it.")
                 }
             }
+            if !model.servers.isEmpty {
+                Section {
+                    ForEach(model.servers) { s in
+                        Button {
+                            model.currentID = s.id
+                            draft = s
+                            saved = true
+                        } label: {
+                            HStack {
+                                Label(s.name, systemImage: "laptopcomputer")
+                                Spacer()
+                                if s.id == model.server?.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .onDelete { model.servers.remove(atOffsets: $0) }
+                    Button("Add another computer", systemImage: "plus") { draft = Server(); saved = false }
+                } header: {
+                    header("Computers")
+                }
+            }
             Section {
                 TextField("Name", text: $draft.name)
                 TextField("Host, e.g. my-laptop (Tailscale) or 192.168.1.20", text: $draft.host)
@@ -480,7 +537,9 @@ struct SettingsPanel: View {
                 TextField("Command after login", text: $draft.command)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().font(.body.monospaced())
                 Button(saved ? "Saved" : "Save", systemImage: saved ? "checkmark" : "square.and.arrow.down") {
-                    model.servers = [draft]
+                    if let i = model.servers.firstIndex(where: { $0.id == draft.id }) { model.servers[i] = draft }
+                    else { model.servers.append(draft) }
+                    model.currentID = draft.id
                     saved = true
                 }
                 .disabled(!valid || saved)
@@ -497,7 +556,7 @@ struct SettingsPanel: View {
             } header: {
                 header("This phone's key")
             } footer: {
-                Text("Add it to ~/.ssh/authorized_keys on the computer. For the laptop screen, touchpad and alerts, also install server/g1-screen, g1-input and g1-notify there.")
+                Text("The setup checklist adds it for you with one password sign-in. To add it by hand, put it in ~/.ssh/authorized_keys on the computer.")
             }
             Section {
                 Button("Test alert on the glasses", systemImage: "bell") { model.show(alert: "Test: alerts reach your glasses") }
@@ -513,8 +572,8 @@ struct SettingsPanel: View {
         .themed()
         .navigationTitle("Settings")
         .onAppear {
-            draft = model.servers.first ?? Server()
-            saved = model.servers.first != nil
+            draft = model.server ?? Server()
+            saved = model.server != nil
             nearby.start()
         }
         .onDisappear { nearby.stop() }

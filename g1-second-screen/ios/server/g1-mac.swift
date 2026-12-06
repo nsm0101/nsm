@@ -9,6 +9,7 @@
 //   g1-mac check      key=value lines for the app's setup checklist.
 // Both need permissions for sshd-keygen-wrapper: Screen Recording (screen) and Accessibility (input).
 
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import CoreMedia
@@ -332,6 +333,86 @@ final class Input {
     }
 }
 
+// MARK: - read
+
+/// `g1-mac read`: the text you're working in, from the Accessibility API, for the glasses' reader view:
+/// the focused field's text around the caret, the app and the window. One JSON line per change, checked
+/// 4 times a second; only up to 2,400 characters are fetched, however long the document or scrollback.
+final class Reader {
+    private let system = AXUIElementCreateSystemWide()
+
+    private func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+
+    private func element(_ e: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let v = attr(e, name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    private func string(_ e: AXUIElement, in range: CFRange) -> String? {
+        var r = range, v: CFTypeRef?
+        guard let param = AXValueCreate(.cfRange, &r),
+              AXUIElementCopyParameterizedAttributeValue(e, kAXStringForRangeParameterizedAttribute as CFString, param, &v) == .success
+        else { return nil }
+        return v as? String
+    }
+
+    func snapshot() -> [String: Any] {
+        var app = "", title = "", text = "", caret = -1
+        if let a = element(system, kAXFocusedApplicationAttribute) {
+            var pid: pid_t = 0
+            AXUIElementGetPid(a, &pid)
+            app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
+            if let w = element(a, kAXFocusedWindowAttribute) { title = attr(w, kAXTitleAttribute) as? String ?? "" }
+        }
+        if let f = element(system, kAXFocusedUIElementAttribute) {
+            let count = attr(f, kAXNumberOfCharactersAttribute) as? Int ?? 0
+            var sel = CFRange(location: -1, length: 0)
+            if let r = attr(f, kAXSelectedTextRangeAttribute), CFGetTypeID(r) == AXValueGetTypeID() {
+                AXValueGetValue(r as! AXValue, .cfRange, &sel)
+            }
+            // No caret, or one at the very start of a long text (terminals): the end is where the action is.
+            var at = sel.location < 0 || (sel.location == 0 && count > 2400) ? count : min(sel.location, count)
+            if count > 0 {
+                let start = max(0, min(at - 1800, count - 2400))
+                if let s = string(f, in: CFRange(location: start, length: min(2400, count - start))) {
+                    text = s; at -= start
+                } else if let v = attr(f, kAXValueAttribute) as? String {
+                    let u = Array(v.utf16), lo = max(0, min(at - 1800, u.count - 2400))
+                    text = String(decoding: u[lo..<min(u.count, lo + 2400)], as: UTF16.self); at -= lo
+                }
+                caret = at
+            } else if let s = attr(f, kAXSelectedTextAttribute) as? String, !s.isEmpty {
+                text = s
+            } else if let s = attr(f, kAXValueAttribute) as? String {
+                text = s; caret = s.utf16.count
+            } else {
+                text = attr(f, kAXDescriptionAttribute) as? String ?? attr(f, kAXTitleAttribute) as? String ?? ""
+            }
+        }
+        return ["app": app, "title": title, "text": text, "caret": caret]
+    }
+
+    func run() {
+        guard AXIsProcessTrusted() else {
+            FileHandle.standardError.write(Data("Accessibility is off: System Settings → Privacy & Security → Accessibility → sshd-keygen-wrapper\n".utf8))
+            exit(1)
+        }
+        AXUIElementSetMessagingTimeout(system, 0.5)
+        readLines { _ in }  // exits when the app closes the channel
+        var last = Data()
+        while true {
+            if let json = try? JSONSerialization.data(withJSONObject: snapshot(), options: [.sortedKeys]), json != last {
+                last = json
+                FileHandle.standardOutput.write(json + Data("\n".utf8))
+            }
+            usleep(250_000)
+        }
+    }
+}
+
 // MARK: - main
 
 switch args.first {
@@ -339,6 +420,8 @@ case "check":
     check()
 case "input":
     Input().run()
+case "read":
+    Reader().run()
 case "screen" where args.count >= 4:
     let w = Int(args[1]) ?? 540, h = Int(args[2]) ?? 471, fps = Double(args[3]) ?? 20
     var view = View.follow(1), invert = "auto", zoom = 1.0
@@ -356,6 +439,6 @@ case "screen" where args.count >= 4:
     }
     Screen(width: w, height: h, fps: fps, view: view, invert: invert).start()
 default:
-    FileHandle.standardError.write(Data("usage: g1-mac check | input | screen W H FPS [--follow|--whole|--window NAME] [--zoom Z]\n".utf8))
+    FileHandle.standardError.write(Data("usage: g1-mac check | input | read | screen W H FPS [--follow|--whole|--window NAME] [--zoom Z]\n".utf8))
     exit(2)
 }

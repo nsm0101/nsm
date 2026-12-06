@@ -55,6 +55,26 @@ enum SSHKeys {
         }
     }
 
+    /// Signs in once with the computer's password and adds this phone's key to ~/.ssh/authorized_keys,
+    /// so the password is never needed again. The password is used for this one login and not kept.
+    static func authorize(_ s: Server, password: String) async throws {
+        let client = try await SSHClient.connect(
+            host: s.host, port: s.port,
+            authenticationMethod: .passwordBased(username: s.user, password: password),
+            hostKeyValidator: .custom(TrustOnFirstUse(host: "\(s.host):\(s.port)")),
+            reconnect: .never)
+        let line = publicKeyLine
+        do {
+            _ = try await client.executeCommand(
+                "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && "
+                + "(grep -qxF '\(line)' ~/.ssh/authorized_keys || echo '\(line)' >> ~/.ssh/authorized_keys)")
+        } catch {
+            try? await client.close()
+            throw error
+        }
+        try? await client.close()
+    }
+
     static func connect(_ s: Server) async throws -> SSHClient {
         try await SSHClient.connect(
             host: s.host, port: s.port,

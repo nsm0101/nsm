@@ -34,7 +34,7 @@ final class TerminalSource: GlassesSource, TerminalDelegate, ObservableObject {
 
     /// Reconnects at once, skipping the backoff (after a network change or a long time in the background).
     /// tmux on the computer keeps the session, so this picks up where it was.
-    func reconnect() { if session != nil, let server { connect(server) } }
+    func reconnect(_ to: Server? = nil) { if session != nil, let s = to ?? server { connect(s) } }
 
     func disconnect() { session?.cancel(); session = nil; writer = nil; state = "not connected"; changed?() }
 

@@ -1,3 +1,4 @@
+import ActivityKit
 import Citadel
 import Combine
 import NIOCore
@@ -10,13 +11,14 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     enum Kind: String, CaseIterable, Identifiable {
-        case dashboard = "Status", terminal = "Terminal", screen = "Laptop screen", code = "Code timer", notes = "Notes"
+        case dashboard = "Status", terminal = "Terminal", screen = "Laptop screen", reader = "Reader", code = "Code timer", notes = "Notes"
         var id: String { rawValue }
         var symbol: String {
             switch self {
             case .dashboard: "clock"
             case .terminal: "terminal"
             case .screen: "display"
+            case .reader: "text.viewfinder"
             case .code: "heart.text.square"
             case .notes: "text.alignleft"
             }
@@ -29,6 +31,9 @@ final class AppModel: ObservableObject {
     let code = CodeSource()
     let terminal: TerminalSource
     let screen: ScreenSource
+    /// The Mac's focused text, as text (needs g1-mac).
+    let reader = ReaderSource()
+    private let live = LiveStatus()
     /// This phone as the laptop's touchpad and keyboard.
     let input = LaptopInput()
     /// The first-run checklist's view of the computer.
@@ -39,9 +44,18 @@ final class AppModel: ObservableObject {
         [Server].self, from: UserDefaults.standard.data(forKey: "servers") ?? Data())) ?? [] {
         didSet {
             UserDefaults.standard.set(try? JSONEncoder().encode(servers), forKey: "servers")
-            if servers != oldValue { reconnectAll() }
+            if server != pick(oldValue) { reconnectAll() }
         }
     }
+    /// The computer in use: Settings keeps several, the Laptop tab switches.
+    @Published var currentID: UUID? = UserDefaults.standard.string(forKey: "server.current").flatMap(UUID.init) {
+        didSet {
+            UserDefaults.standard.set(currentID?.uuidString, forKey: "server.current")
+            if currentID != oldValue { reconnectAll() }
+        }
+    }
+    var server: Server? { pick(servers) }
+    private func pick(_ list: [Server]) -> Server? { list.first { $0.id == currentID } ?? list.first }
     @Published var transitions = true
     /// The newest alert from the computer (`g1-notify`, e.g. a Claude Code hook), shown for 6 s.
     @Published private(set) var alert: (text: String, at: Date)?
@@ -63,12 +77,14 @@ final class AppModel: ObservableObject {
         glasses.$battery.sink { [weak self] _ in DispatchQueue.main.async { self?.redraw() } }.store(in: &sinks)
         glasses.$status.sink { [weak self] _ in DispatchQueue.main.async { self?.redraw() } }.store(in: &sinks)
         glasses.$shown.sink { [weak self] shown in self?.screen.setPaused(!shown) }.store(in: &sinks)
+        glasses.$shown.sink { [weak self] _ in DispatchQueue.main.async { self?.redraw() } }.store(in: &sinks)
+        GlassesActions.togglePause = { [weak self] in self?.glasses.paused.toggle() }
         source.activate()
         NotificationCenter.default.addObserver(forName: SSHHub.networkChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reconnectAll() }
         }
         startAlerts()
-        if let s = servers.first { Task { await setup.check(s) } }
+        if let s = server { Task { await setup.check(s) } }
         if glasses.paired { glasses.connect() }  // glasses used before: connect at launch
     }
 
@@ -90,18 +106,20 @@ final class AppModel: ObservableObject {
 
     /// The computer's details changed, or the network did: every channel starts again now.
     func reconnectAll() {
-        terminal.reconnect()
-        screen.reconnect()
-        input.reconnect()
+        let s = server
+        terminal.reconnect(s)
+        screen.reconnect(s)
+        reader.reconnect(s)
+        input.reconnect(s)
         alertTask?.cancel()
         alertTask = nil
         startAlerts()
-        if let s = servers.first { Task { await setup.check(s) } }
+        if let s { Task { await setup.check(s) } }
     }
 
     /// Follows ~/.g1/alerts on the computer (written by server/g1-notify) on the shared connection.
     private func startAlerts() {
-        guard alertTask == nil, let s = servers.first else { return }
+        guard alertTask == nil, let s = server else { return }
         alertTask = Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -131,7 +149,7 @@ final class AppModel: ObservableObject {
     }
 
     var sources: [Kind: GlassesSource] {
-        [.dashboard: dashboard, .terminal: terminal, .screen: screen, .code: code, .notes: notes]
+        [.dashboard: dashboard, .terminal: terminal, .screen: screen, .reader: reader, .code: code, .notes: notes]
     }
 
     var source: GlassesSource { sources[kind]! }
@@ -150,8 +168,9 @@ final class AppModel: ObservableObject {
     private func switchSource(from old: Kind) {
         sources[old]?.deactivate()
         source.activate()
-        if kind == .terminal, terminal.state == "not connected", let s = servers.first { terminal.connect(s) }
-        if kind == .screen, let s = servers.first { screen.connect(s) }
+        if kind == .terminal, terminal.state == "not connected", let s = server { terminal.connect(s) }
+        if kind == .screen, let s = server { screen.connect(s) }
+        if kind == .reader, let s = server { reader.connect(s) }
         if transitions {  // a short title card, as in the demo
             cardUntil = Date().addingTimeInterval(1.2)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self] in self?.redraw() }
@@ -176,11 +195,37 @@ final class AppModel: ObservableObject {
                 if let a = alert, Date().timeIntervalSince(a.at) < 6 { c.banner(a.text) }
                 if kind == .screen && screen.live { glasses.showLive(c.frame()) } else { glasses.show(c.frame()) }
             }
+            live.update(glasses.status != .ready ? nil : GlassesActivity.ContentState(
+                screen: kind.rawValue, symbol: kind.symbol, paused: glasses.paused,
+                computer: server?.name, battery: glasses.battery.compactMap { $0 }.min()))
         }
     }
 
     private func gesture(arm: Int, _ g: Gesture) {
         if g == .holdStart { next(arm == 1 ? 1 : -1); return }  // right hold: next, left hold: previous
         source.gesture(g, arm: arm)
+    }
+}
+
+/// The Live Activity on the Lock Screen and in the Dynamic Island while the glasses are connected:
+/// what they show, the computer, the lower arm's battery, and a pause button.
+@MainActor
+final class LiveStatus {
+    private var activity: Activity<GlassesActivity>?
+    private var last: GlassesActivity.ContentState?
+
+    func update(_ state: GlassesActivity.ContentState?) {
+        guard state != last else { return }
+        last = state
+        if let state {
+            if let a = activity {
+                Task { await a.update(ActivityContent(state: state, staleDate: nil)) }
+            } else if ActivityAuthorizationInfo().areActivitiesEnabled {
+                activity = try? Activity.request(attributes: GlassesActivity(), content: ActivityContent(state: state, staleDate: nil))
+            }
+        } else if let a = activity {
+            activity = nil
+            Task { await a.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 }

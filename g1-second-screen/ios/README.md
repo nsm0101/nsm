@@ -102,6 +102,21 @@ It drives `server/g1-input` on the computer over the same SSH connection. Moves 
   name. If the Mac refuses the connection, the checklist says to turn on Remote Login.
 - **Permissions** are asked for once, for `sshd-keygen-wrapper`: Screen Recording and Accessibility.
 - **Low Power Mode** on the iPhone lowers Live from 20 to 10 fps.
+- **Reader.** The *Reader* screen shows the text you're working in on the Mac (the focused field, a
+  document, the terminal's last lines, from the Accessibility API) as text in the glasses' own type, with
+  the caret's line bright. It is sharp at any size and sends a few hundred bytes only when the text changes,
+  where the screen picture sends pixels. Tap the TouchBar for bigger type, double-tap for smaller.
+
+## Without opening the app
+
+- **Siri, Shortcuts, the Action button:** *Pause G1 Screen*, *Show Reader on G1 Screen*, *Next screen*,
+  *Zoom*, *Show text*. Set the Action button to the *Pause Glasses* shortcut for a one-press blank.
+- **Live Activity:** while the glasses are connected, the Lock Screen and the Dynamic Island show what
+  they show, the computer and the battery, with a pause button.
+- **TouchBar:** hold right or left to switch screens; tap and double-tap act on the screen (zoom, type size,
+  pages).
+- **Builds:** `.github/workflows/g1-ios.yml` builds the app, its widget and `g1-mac` on a macOS runner for
+  every change.
 
 ## Staying connected
 
@@ -154,7 +169,9 @@ Keep patient details out of alerts.
 5. **Terminal and laptop screen:** the Glasses tab shows a **setup checklist** until everything works. Each step
    says what's wrong and has the button that fixes it, and the list folds away when all six steps are done:
    glasses, computer, sign-in, laptop helpers, screen access, touchpad access.
-   - In Settings, add your computer and share the phone's public key into `~/.ssh/authorized_keys`.
+   - In Settings, add your computer (or tap it under *On this Wi-Fi*), then **sign in once with its password**
+     in the checklist: the app adds its own key to `~/.ssh/authorized_keys` and doesn't keep the password.
+     Settings keeps several computers; the Laptop tab's menu switches between them.
    - On macOS, also turn on System Settings → General → Sharing → Remote Login.
    - **Install on the laptop** (in the checklist) copies the three helpers, which are bundled in the app, to
      `~/.local/bin` and installs their Python packages in one tap. Tested on Linux. `g1-screen --check` then reports
@@ -180,7 +197,8 @@ Keep patient details out of alerts.
 | `App/Sources/*Source.swift` | The screens |
 | `server/g1-screen` | Laptop helper: desktop → grey PNG stream on stdout |
 | `server/g1-input` | Laptop helper: the phone's touchpad and keyboard (mouse moves, clicks, scrolling, typing) |
-| `server/g1-mac.swift` | Native macOS helper (ScreenCaptureKit, CGEvent), built on the Mac by the installer |
+| `server/g1-mac.swift` | Native macOS helper (ScreenCaptureKit, CGEvent, the reader's Accessibility text), built on the Mac by the installer |
+| `App/Shared`, `Widgets/` | The Live Activity: its data and pause intent (shared), and the widget extension |
 | `server/g1-notify` | Laptop helper: one-line alerts for the glasses (scripts, Claude Code hooks) |
 | `project.yml` | XcodeGen spec. Dependencies: Citadel (SSH, MIT), SwiftTerm (terminal emulator, MIT), SwiftNIO |
 
@@ -193,9 +211,8 @@ An App Store build must include those licence texts. You'll find them in `../ven
 
 ## Roadmap
 1. **First build** on a Mac: fix the Swift compile issues, then test against real glasses (connect, draw, TouchBar, look-up).
-2. **Live Activity:** the current screen, the code timer and the battery on the Lock Screen and in the Dynamic Island.
-3. **Voice:** on-device speech (SpeechAnalyzer) for dictating into the terminal and for live captions. Apple's on-device Foundation Models for summaries. This replaces Vox's bundled Parakeet, Whisper and llama.cpp, so the app stays small and runs on the Neural Engine.
-4. **Translation:** Apple's Translation framework for the captions.
-5. **Phone screen:** a ReplayKit broadcast extension that runs the Bluetooth link itself while broadcasting (it must stay under 50 MB), so no Mac is needed.
-6. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.
-7. **Faster scrolling:** spot a scroll on the laptop and send it as one `BLIT` move plus the new lines.
+2. **Voice:** on-device speech (SpeechAnalyzer) for dictating into the terminal and for live captions. Apple's on-device Foundation Models for summaries. This replaces Vox's bundled Parakeet, Whisper and llama.cpp, so the app stays small and runs on the Neural Engine.
+3. **Translation:** Apple's Translation framework for the captions.
+4. **Phone screen:** a ReplayKit broadcast extension that runs the Bluetooth link itself while broadcasting (it must stay under 50 MB), so no Mac is needed.
+5. **Glasses-side look-up:** a VM program that runs on the arms (like `go/examples/dashboard`), so the phone can sleep while you look up and down.
+6. **Faster scrolling:** spot a scroll on the laptop and send it as one `BLIT` move plus the new lines.

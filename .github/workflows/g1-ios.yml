@@ -1,0 +1,36 @@
+# Builds the G1 Screen iOS app (with its widget extension) and the native Mac helper on every change to them.
+name: G1 Screen iOS
+on:
+  push:
+    paths: ["g1-second-screen/ios/**", "g1-second-screen/vendor/scouter_kit/src/**", ".github/workflows/g1-ios.yml"]
+  pull_request:
+    paths: ["g1-second-screen/ios/**", "g1-second-screen/vendor/scouter_kit/src/**", ".github/workflows/g1-ios.yml"]
+  workflow_dispatch:
+concurrency:
+  group: g1-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: g1-second-screen/ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Laptop helpers (Python)
+        run: for f in server/g1-screen server/g1-input server/g1-notify; do python3 -m py_compile "$f"; done
+      - name: Mac helper (g1-mac)
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/g1-mac" server/g1-mac.swift
+          "$RUNNER_TEMP/g1-mac" check
+      - name: Generate the Xcode project
+        run: brew install xcodegen && xcodegen generate
+      - name: Build the app for the simulator
+        run: |
+          xcodebuild -project G1Screen.xcodeproj -scheme G1Screen \
+            -destination 'generic/platform=iOS Simulator' -configuration Debug \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: .*(G1|Sources)|BUILD" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"

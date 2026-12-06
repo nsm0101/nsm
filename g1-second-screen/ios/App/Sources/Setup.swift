@@ -36,7 +36,7 @@ final class ComputerSetup: ObservableObject {
         } catch {
             let text = error.localizedDescription
             login = .problem(text.localizedCaseInsensitiveContains("auth")
-                             ? "The computer refused this phone's key: add it to ~/.ssh/authorized_keys."
+                             ? "The computer doesn't know this phone yet. Sign in once with its password (it isn't kept)."
                              : text.localizedCaseInsensitiveContains("refused")
                              ? "\(s.host) isn't accepting SSH. On a Mac: System Settings → General → Sharing → turn on Remote Login."
                              : "Can't reach \(s.host): \(text)")
@@ -72,6 +72,18 @@ final class ComputerSetup: ObservableObject {
         case "denied": .problem("On the Mac: System Settings → Privacy & Security → Accessibility → turn on sshd-keygen-wrapper.")
         case let v? where v.hasPrefix("missing"): .problem("Install xdotool on the computer: sudo apt install xdotool")
         default: .unknown
+        }
+    }
+
+    /// One password login that adds this phone's key, then checks again.
+    func signIn(_ s: Server, password: String) async {
+        login = .checking
+        do {
+            try await SSHKeys.authorize(s, password: password)
+            await check(s)
+        } catch {
+            login = .problem("Password sign-in didn't work (\(error.localizedDescription)). "
+                             + "Check the user name, or share the key and add it to ~/.ssh/authorized_keys yourself.")
         }
     }
 
@@ -143,6 +155,7 @@ struct SetupCard: View {
     @Binding var tab: Tab
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var glasses: Glasses
+    @State private var password = ""
 
     private var steps: [(title: String, state: ComputerSetup.Step)] {
         let glassesStep: ComputerSetup.Step = switch glasses.status {
@@ -188,6 +201,12 @@ struct SetupCard: View {
         }
     }
 
+    private func signIn(_ s: Server) {
+        let p = password
+        password = ""
+        Task { await setup.signIn(s, password: p) }
+    }
+
     @ViewBuilder private func icon(_ state: ComputerSetup.Step) -> some View {
         switch state {
         case .ok: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
@@ -198,16 +217,32 @@ struct SetupCard: View {
     }
 
     @ViewBuilder private func action(_ title: String) -> some View {
-        let s = model.servers.first
+        let s = model.server
         switch title {
         case "Glasses":
             Button("Connect glasses") { glasses.connect() }.buttonStyle(.borderedProminent).foregroundStyle(.black)
         case "Computer":
             Button("Add a computer") { tab = .settings }.buttonStyle(.borderedProminent).foregroundStyle(.black)
         case "Sign-in":
-            HStack {
-                ShareLink(item: SSHKeys.publicKeyLine) { Label("Share key", systemImage: "key") }.buttonStyle(.bordered)
-                if let s { Button("Check again") { Task { await setup.check(s) } }.buttonStyle(.bordered) }
+            if let s {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        SecureField("\(s.user)'s password on \(s.name)", text: $password)
+                            .textContentType(.password)
+                            .padding(10)
+                            .background(Theme.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .onSubmit { signIn(s) }
+                        Button("Sign in") { signIn(s) }
+                            .buttonStyle(.borderedProminent).foregroundStyle(.black)
+                            .disabled(password.isEmpty)
+                    }
+                    HStack {
+                        ShareLink(item: SSHKeys.publicKeyLine) { Label("Share key instead", systemImage: "key") }
+                        Spacer()
+                        Button("Check again") { Task { await setup.check(s) } }
+                    }
+                    .font(.footnote)
+                }
             }
         case "Laptop helpers":
             if let s {

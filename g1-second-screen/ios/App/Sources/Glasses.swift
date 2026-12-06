@@ -332,8 +332,10 @@ final class Glasses: ObservableObject {
 
     /// What the glasses show, for the app's preview: at most 6 updates a second.
     @Published private(set) var preview: CGImage?
-    /// False while look-up mode hides the display.
+    /// False while look-up mode or Pause hides the display.
     @Published private(set) var shown = true
+    /// Hidden by hand: Pause on the phone, Siri, the Action button or the Live Activity.
+    @Published var paused = false { didSet { if paused != oldValue { applyLookUp() } } }
     /// Live frames that stop changing for a second are redrawn in 16 levels.
     @Published var sharpen = true { didSet { engine.setSharpen(after: sharpen ? 1.0 : nil) } }
     private var previewAt = Date.distantPast
@@ -387,8 +389,8 @@ final class Glasses: ObservableObject {
             engine.watchPitch(low: -90, high: lookUpAngle)  // fires when looking up past the angle
         } else {
             engine.watchPitch(low: -90, high: 90)
-            shown = true
-            engine.setVisible(true)
+            shown = !paused
+            engine.setVisible(!paused)
         }
     }
 
@@ -401,8 +403,8 @@ final class Glasses: ObservableObject {
             let up = pitch >= lookUpAngle
             guard up != shownByTilt else { return }
             shownByTilt = up
-            shown = up
-            engine.setVisible(up)
+            shown = up && !paused
+            engine.setVisible(up && !paused)
             // 5° of hysteresis: hide below angle - 5, show again above the angle.
             engine.watchPitch(low: up ? lookUpAngle - 5 : -90, high: up ? 90 : lookUpAngle)
         default: break

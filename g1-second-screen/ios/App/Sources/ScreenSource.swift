@@ -70,7 +70,7 @@ final class ScreenSource: GlassesSource, ObservableObject {
     func connect(_ s: Server) { server = s; zoom = 0; session?.cancel(); session = Task { await run(s) } }
     private func restart() { if session != nil, let s = server { connect(s) } }
     /// Reconnects at once (after a network change or a long time in the background).
-    func reconnect() { restart() }
+    func reconnect(_ to: Server? = nil) { if session != nil, let s = to ?? server { connect(s) } }
     func deactivate() { session?.cancel(); session = nil; state = "paused" }
 
     private func run(_ s: Server) async {

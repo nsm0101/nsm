@@ -1,7 +1,10 @@
 # XcodeGen spec: `xcodegen generate` here makes G1Screen.xcodeproj (not committed).
 name: G1Screen
 options:
-  bundleIdPrefix: com.example.g1screen   # change to your own reverse-DNS prefix
+  bundleIdPrefix: com.example.g1screen
+settings:
+  base:
+    APP_ID: com.example.g1screen.app   # change to your own reverse-DNS name; the widgets follow it
   deploymentTarget:
     iOS: "17.0"
 packages:
@@ -21,8 +24,10 @@ targets:
   G1Screen:
     type: application
     platform: iOS
+    scheme: {}
     sources:
       - App/Sources
+      - App/Shared
       - Core
       - path: server            # the laptop helpers, installed over SSH from Setup
         buildPhase: resources
@@ -33,6 +38,7 @@ targets:
       - path: ../vendor/scouter_kit/src/vm
         excludes: ["*.md"]
     dependencies:
+      - target: G1ScreenWidgets
       - package: Citadel
       - package: SwiftTerm
       - package: swift-nio
@@ -42,6 +48,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: G1 Screen
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
         SWIFT_VERSION: "5.10"
         SWIFT_OBJC_BRIDGING_HEADER: Core/Bridging-Header.h
         HEADER_SEARCH_PATHS: ["$(SRCROOT)/../vendor/scouter_kit/src", "$(SRCROOT)/Core"]
@@ -55,6 +62,7 @@ targets:
         CFBundleDisplayName: G1 Screen
         UILaunchScreen: {}
         UIBackgroundModes: [bluetooth-central]
+        NSSupportsLiveActivities: true
         NSBluetoothAlwaysUsageDescription: Connects to your Even Realities G1 glasses to show screens on them.
         NSCalendarsFullAccessUsageDescription: Shows your next events on the glasses' status screen.
         NSRemindersFullAccessUsageDescription: Shows today's reminders on the glasses' status screen.
@@ -62,3 +70,20 @@ targets:
         NSBonjourServices: [_ssh._tcp]
         CFBundleURLTypes:
           - CFBundleURLSchemes: [g1screen]
+  G1ScreenWidgets:            # the Live Activity (Lock Screen, Dynamic Island)
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+      - App/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).widgets
+        SWIFT_VERSION: "5.10"
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: G1 Screen
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

@@ -28,7 +28,7 @@ final class LaptopInput: ObservableObject {
     }
 
     /// Reconnects at once (network change, back from the background).
-    func reconnect() { if let server { self.server = nil; connect(server) } }
+    func reconnect(_ to: Server? = nil) { if let old = server { server = nil; connect(to ?? old) } }
 
     private func run(_ s: Server) async {
         let waits: [UInt64] = [2, 3, 5, 8, 12]
@@ -193,7 +193,7 @@ struct TouchpadPanel: View {
 
     var body: some View {
         Group {
-            if let s = model.servers.first {
+            if let s = model.server {
                 VStack(spacing: 12) {
                     statusBar
                     ZStack {
@@ -243,7 +243,7 @@ struct TouchpadPanel: View {
     private var statusBar: some View {
         HStack(spacing: 8) {
             Circle().fill(input.ready ? Theme.accent : .gray).frame(width: 8, height: 8)
-            Text(input.ready ? "Controlling \(model.servers.first?.name ?? "laptop")" : input.state)
+            Text(input.ready ? "Controlling \(model.server?.name ?? "laptop")" : input.state)
                 .font(.footnote.weight(.medium)).lineLimit(1)
             Spacer()
             Text(screen.zoomViews[min(screen.zoom, screen.zoomViews.count - 1)].label)
