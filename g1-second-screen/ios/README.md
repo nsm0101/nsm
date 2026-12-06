@@ -69,7 +69,8 @@ These counts were measured on emulated arms at 540 × 471 (one packet is up to 2
 
 ## The iPhone as the laptop's touchpad
 
-The **Touchpad** tab turns the phone into a touchpad and keyboard for the computer, so you can work the
+The **Laptop** tab has two modes, **Touchpad** and **Terminal**. What you pick there is also what the glasses show.
+Touchpad mode turns the phone into a touchpad and keyboard for the computer, so you can work the
 laptop screen on the glasses without touching the laptop:
 
 | On the phone | On the computer |
@@ -80,6 +81,9 @@ laptop screen on the glasses without touching the laptop:
 | Hold, then drag | Drag (select text, move windows) |
 | Pinch | Zoom the glasses' view in or out |
 | Keyboard button | Type on the computer, letter by letter |
+
+Glasses you've used before connect by themselves when the app opens. While look-up mode hides the display, the
+laptop stops capturing until it shows again.
 
 It drives `server/g1-input` on the computer over the same SSH connection. Moves are combined and sent at most
 60 times a second. Opening the tab puts the laptop screen on the glasses. On a Mac, also allow
@@ -133,15 +137,20 @@ Keep patient details out of alerts.
    - The glasses must already run `g1v0` (`../README.md`, Phases 1–2).
    - Put them in the open charging case and tap **Connect**.
    - Accept iOS's Bluetooth pairing request for each arm. Each arm keeps 3 bonds, and the iPhone takes one.
-5. **Terminal and laptop screen:**
+5. **Terminal and laptop screen:** the Glasses tab shows a **setup checklist** until everything works. Each step
+   says what's wrong and has the button that fixes it, and the list folds away when all six steps are done:
+   glasses, computer, sign-in, laptop helpers, screen access, touchpad access.
    - In Settings, add your computer and share the phone's public key into `~/.ssh/authorized_keys`.
    - On macOS, also turn on System Settings → General → Sharing → Remote Login.
-   - For the laptop screen, run this on the computer:
+   - **Install on the laptop** (in the checklist) copies the three helpers, which are bundled in the app, to
+     `~/.local/bin` and installs their Python packages in one tap. Tested on Linux. `g1-screen --check` then reports
+     what's still missing, including the Mac permissions below. To install by hand instead, run this on the computer:
      ```bash
      pip3 install --user mss pillow && install -m 755 server/g1-screen server/g1-input server/g1-notify ~/.local/bin/
      ```
      On macOS, also run `pip3 install --user pyobjc-framework-Quartz` (for the mouse and windows) and give
-     `sshd-keygen-wrapper` Screen Recording and Accessibility permission. On Linux, install `xdotool`.
+     `sshd-keygen-wrapper` Screen Recording and Accessibility permission. On Linux, install `xdotool` and use an
+     X11 session (Wayland desktops can't be captured); the helpers find the desktop's display themselves.
 6. Check the bridge on any Mac or Linux machine:
    ```bash
    Tests/run.sh

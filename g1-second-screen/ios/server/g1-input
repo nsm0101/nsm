@@ -8,7 +8,7 @@ Reads one command a line on stdin and moves the mouse, clicks, scrolls and types
     s DX DY          scroll by DX, DY points; positive DY scrolls towards the end of the page
     t TEXT           type TEXT
     k NAME           press a key: return tab space backspace escape left right up down
-macOS: pip3 install --user pyobjc-framework-Quartz, and allow sshd-keygen-wrapper in System Settings →
+macOS: pip3 install --user pyobjc-framework-Quartz pyobjc-framework-ApplicationServices, and allow sshd-keygen-wrapper in System Settings →
 Privacy & Security → Accessibility. Linux (X11): install xdotool. Install: copy to ~/.local/bin, chmod +x."""
 import os
 import select
@@ -157,6 +157,16 @@ def flush(dev, moved):
 
 
 def main() -> int:
+    if Q:
+        try:
+            from ApplicationServices import AXIsProcessTrusted
+            if not AXIsProcessTrusted():
+                print("g1-input: allow Accessibility for sshd-keygen-wrapper (System Settings, Privacy & Security)",
+                      file=sys.stderr, flush=True)
+        except ImportError:
+            pass
+    elif not os.environ.get("DISPLAY"):  # over SSH: the desktop's display
+        os.environ["DISPLAY"] = ":0"
     dev = Mac() if Q else X11()
     fd, buf, moved = sys.stdin.fileno(), b"", [0.0, 0.0]
     while True:

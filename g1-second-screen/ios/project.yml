@@ -24,6 +24,8 @@ targets:
     sources:
       - App/Sources
       - Core
+      - path: server            # the laptop helpers, installed over SSH from Setup
+        buildPhase: resources
       - path: ../vendor/scouter_kit/src/base
         excludes: ["*.inc"]
       - ../vendor/scouter_kit/src/g1

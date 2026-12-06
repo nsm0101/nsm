@@ -31,6 +31,8 @@ final class AppModel: ObservableObject {
     let screen: ScreenSource
     /// This phone as the laptop's touchpad and keyboard.
     let input = LaptopInput()
+    /// The first-run checklist's view of the computer.
+    let setup = ComputerSetup()
 
     @Published var kind = Kind.dashboard { didSet { if kind != oldValue { switchSource(from: oldValue) } } }
     @Published var servers: [Server] = (try? JSONDecoder().decode(
@@ -60,11 +62,14 @@ final class AppModel: ObservableObject {
         glasses.onGesture = { [weak self] arm, g in self?.gesture(arm: arm, g) }
         glasses.$battery.sink { [weak self] _ in DispatchQueue.main.async { self?.redraw() } }.store(in: &sinks)
         glasses.$status.sink { [weak self] _ in DispatchQueue.main.async { self?.redraw() } }.store(in: &sinks)
+        glasses.$shown.sink { [weak self] shown in self?.screen.setPaused(!shown) }.store(in: &sinks)
         source.activate()
         NotificationCenter.default.addObserver(forName: SSHHub.networkChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.reconnectAll() }
         }
         startAlerts()
+        if let s = servers.first { Task { await setup.check(s) } }
+        if glasses.paired { glasses.connect() }  // glasses used before: connect at launch
     }
 
     // MARK: connections
@@ -91,6 +96,7 @@ final class AppModel: ObservableObject {
         alertTask?.cancel()
         alertTask = nil
         startAlerts()
+        if let s = servers.first { Task { await setup.check(s) } }
     }
 
     /// Follows ~/.g1/alerts on the computer (written by server/g1-notify) on the shared connection.

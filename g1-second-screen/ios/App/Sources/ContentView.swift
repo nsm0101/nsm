@@ -8,7 +8,7 @@ enum Theme {
     static let line = Color(red: 0.44, green: 0.82, blue: 0.60).opacity(0.16)
 }
 
-enum Tab: Hashable { case glasses, touchpad, terminal, code, settings }
+enum Tab: Hashable { case glasses, laptop, code, settings }
 
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
@@ -16,12 +16,10 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack { HomePanel() }
+            NavigationStack { HomePanel(setup: model.setup, tab: $tab) }
                 .tabItem { Label("Glasses", systemImage: "eyeglasses") }.tag(Tab.glasses)
-            NavigationStack { TouchpadPanel(input: model.input, screen: model.screen, tab: $tab) }
-                .tabItem { Label("Touchpad", systemImage: "rectangle.and.hand.point.up.left") }.tag(Tab.touchpad)
-            NavigationStack { TerminalPanel(terminal: model.terminal, tab: $tab) }
-                .tabItem { Label("Terminal", systemImage: "apple.terminal") }.tag(Tab.terminal)
+            NavigationStack { LaptopPanel(tab: $tab) }
+                .tabItem { Label("Laptop", systemImage: "laptopcomputer") }.tag(Tab.laptop)
             NavigationStack { CodePanel(code: model.code) }
                 .tabItem { Label("Code", systemImage: "waveform.path.ecg") }.tag(Tab.code)
             NavigationStack { SettingsPanel() }
@@ -35,8 +33,13 @@ struct ContentView: View {
 // MARK: - Glasses (home)
 
 struct HomePanel: View {
+    @ObservedObject var setup: ComputerSetup
+    @Binding var tab: Tab
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var glasses: Glasses
+
+    /// The checklist shows until the glasses connect and the computer is fully set up.
+    private var settingUp: Bool { glasses.status != .ready || model.servers.isEmpty || !setup.computerReady }
 
     var body: some View {
         List {
@@ -44,6 +47,13 @@ struct HomePanel: View {
                 LensPreview()
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
                     .listRowBackground(Color.clear)
+            }
+            if settingUp {
+                Section {
+                    SetupCard(setup: setup, tab: $tab)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             }
             Section {
                 SourceStrip()
@@ -345,10 +355,48 @@ struct TerminalPanel: View {
                 .background(Theme.background)
             }
         }
-        .navigationTitle("Terminal")
     }
 
     private var connected: Bool { terminal.state.contains("@") }
+}
+
+// MARK: - Laptop: touchpad and terminal
+
+/// Everything that works the laptop, in one place. What's chosen here is also what the glasses show.
+struct LaptopPanel: View {
+    @Binding var tab: Tab
+    @EnvironmentObject var model: AppModel
+    @AppStorage("laptop.mode") private var mode = "touchpad"
+
+    var body: some View {
+        Group {
+            if mode == "touchpad" {
+                TouchpadPanel(input: model.input, screen: model.screen, tab: $tab)
+            } else {
+                TerminalPanel(terminal: model.terminal, tab: $tab)
+            }
+        }
+        .navigationTitle("Laptop")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Laptop", selection: $mode) {
+                    Label("Touchpad", systemImage: "hand.point.up.left").tag("touchpad")
+                    Label("Terminal", systemImage: "apple.terminal").tag("terminal")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 240)
+            }
+        }
+        .onAppear { show(mode) }
+        .onChange(of: mode) { _, m in show(m) }
+        .sensoryFeedback(.selection, trigger: mode)
+    }
+
+    private func show(_ m: String) {
+        guard !model.servers.isEmpty else { return }
+        model.kind = m == "touchpad" ? .screen : .terminal
+    }
 }
 
 // MARK: - Code timer

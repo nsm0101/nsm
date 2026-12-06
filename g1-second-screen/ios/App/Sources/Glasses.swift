@@ -361,6 +361,9 @@ final class Glasses: ObservableObject {
         previewPending = f
     }
 
+    /// Glasses connected before: their arms' identifiers are saved.
+    var paired: Bool { UserDefaults.standard.string(forKey: "g1.left") != nil }
+
     /// Forget the paired arms (to use another pair).
     func forget() { disconnect(); engine.forgetGlasses() }
 

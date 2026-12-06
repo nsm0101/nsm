@@ -11,7 +11,8 @@ What to show (the glasses have 540 x 471 pixels: a whole 1080p desktop shrunk th
   --invert auto|on|off  black is see-through on the G1: auto inverts light screens (default)
 
 The mouse pointer is drawn in (screen captures leave it out). While it runs, lines on stdin change the
-view at once, with no restart (the app's tap-to-zoom):  v whole | v follow ZOOM | v window NAME
+view at once, with no restart (the app's tap-to-zoom):  v whole | v follow ZOOM | v window NAME.  p on | p off pauses capture.
+`g1-screen --check` reports what's installed and allowed, for the app's setup checklist.
 
 Needs: pip install --user mss pillow; on macOS also pyobjc-framework-Quartz (mouse, windows) and Screen
 Recording permission for sshd; on Linux xdotool. Install: copy to ~/.local/bin, chmod +x."""
@@ -19,13 +20,56 @@ import argparse
 import hashlib
 import io
 import os
+import platform
 import select
+import shutil
 import subprocess
 import sys
 import time
 
-import mss
-from PIL import Image, ImageDraw, ImageOps, ImageStat
+# Over SSH on Linux there is no DISPLAY: use the desktop's (an X11 session; Wayland can't be captured).
+if platform.system() == "Linux" and not os.environ.get("DISPLAY"):
+    os.environ["DISPLAY"] = ":0"
+    if os.path.exists(os.path.expanduser("~/.Xauthority")):
+        os.environ.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
+
+
+def check() -> int:
+    """`g1-screen --check`: what the iOS app's setup checklist needs to know, one key=value a line."""
+    mac = platform.system() == "Darwin"
+    print(f"os={platform.system()}")
+    missing = []
+    for module, package in [("mss", "mss"), ("PIL", "pillow")] + ([("Quartz", "pyobjc-framework-Quartz"),
+                            ("ApplicationServices", "pyobjc-framework-ApplicationServices")] if mac else []):
+        try:
+            __import__(module)
+        except ImportError:
+            missing.append(package)
+    print("deps=" + ("ok" if not missing else "missing " + " ".join(missing)))
+    for tool in ("g1-input", "g1-notify"):
+        print(f"{tool}={'ok' if shutil.which(tool) else 'missing'}")
+    if mac:
+        try:
+            import Quartz as Q
+            print("screen=" + ("ok" if Q.CGPreflightScreenCaptureAccess() else "denied"))
+        except (ImportError, AttributeError):
+            print("screen=unknown")
+        try:
+            from ApplicationServices import AXIsProcessTrusted
+            print("input=" + ("ok" if AXIsProcessTrusted() else "denied"))
+        except ImportError:
+            print("input=unknown")
+    else:
+        print("screen=" + ("ok" if os.environ.get("XDG_SESSION_TYPE") != "wayland" else "wayland"))
+        print("input=" + ("ok" if shutil.which("xdotool") else "missing xdotool"))
+    return 0
+
+
+if __name__ == "__main__" and "--check" in sys.argv:
+    sys.exit(check())
+
+import mss  # noqa: E402  (after --check, which must work without them)
+from PIL import Image, ImageDraw, ImageOps, ImageStat  # noqa: E402
 
 try:
     import Quartz  # macOS
@@ -121,13 +165,24 @@ def main() -> int:
             return Follow(mon, min(mon["width"], a.width * zoom / scale), min(mon["height"], a.height * zoom / scale), m)
 
         follow = follower(a.zoom)
+        paused = False
+        if Quartz and hasattr(Quartz, "CGPreflightScreenCaptureAccess") and not Quartz.CGPreflightScreenCaptureAccess():
+            print("g1-screen: allow Screen Recording for sshd-keygen-wrapper (System Settings, Privacy & Security)",
+                  file=sys.stderr, flush=True)
         while True:
             start = time.monotonic()
             m = mouse()
             for new in control.views():
+                if new[0] == "pause":
+                    paused = new[1]
+                    continue
                 view = new
                 if view[0] == "follow":
                     follow = follower(view[1], m)
+            if paused:
+                last = b""  # send a fresh frame when shown again
+                time.sleep(0.1)
+                continue
             if view[0] == "whole":
                 box = mon
             elif view[0] == "window":
@@ -182,7 +237,9 @@ class Control:
         *lines, self.buf = self.buf.split(b"\n")
         for line in lines:
             parts = line.decode(errors="replace").strip().split(maxsplit=2)
-            if len(parts) >= 2 and parts[0] == "v":
+            if len(parts) == 2 and parts[0] == "p":  # p on | p off: pause while the glasses hide the screen
+                yield ("pause", parts[1] == "on")
+            elif len(parts) >= 2 and parts[0] == "v":
                 if parts[1] == "whole":
                     yield ("whole", None)
                 elif parts[1] == "window" and len(parts) == 3:

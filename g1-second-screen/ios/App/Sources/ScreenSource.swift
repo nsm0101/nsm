@@ -42,6 +42,15 @@ final class ScreenSource: GlassesSource, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self] in self?.changed?() }
     }
 
+    /// While the glasses hide the display (look-up mode), the laptop stops capturing: less work for the
+    /// laptop, the phone and the link. The newest frame is sent as soon as it shows again.
+    private var paused = false
+    func setPaused(_ p: Bool) {
+        guard p != paused else { return }
+        paused = p
+        if let control { Task { try? await control.write(ByteBuffer(string: "p \(p ? "on" : "off")\n")) } }
+    }
+
     func gesture(_ g: Gesture, arm: Int) {
         switch g {
         case .tap: stepZoom(1)
@@ -73,6 +82,7 @@ final class ScreenSource: GlassesSource, ObservableObject {
                 state = "\(s.host) screen"
                 try await client.withExec(cmd) { inbound, outbound in
                     await MainActor.run { self.control = outbound }
+                    if await MainActor.run(body: { self.paused }) { try? await outbound.write(ByteBuffer(string: "p on\n")) }
                     for try await chunk in inbound {
                         guard case .stdout(let b) = chunk else { continue }
                         let frames = png.feed(Array(b.readableBytesView))

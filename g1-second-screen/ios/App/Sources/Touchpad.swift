@@ -226,7 +226,7 @@ struct TouchpadPanel: View {
                 }
                 .padding(16)
                 .background(Theme.background)
-                .onAppear { input.connect(s); if model.kind != .screen { model.kind = .screen } }
+                .onAppear { input.connect(s) }
             } else {
                 ContentUnavailableView {
                     Label("No computer yet", systemImage: "laptopcomputer")
@@ -238,8 +238,6 @@ struct TouchpadPanel: View {
                 .background(Theme.background)
             }
         }
-        .navigationTitle("Touchpad")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var statusBar: some View {
