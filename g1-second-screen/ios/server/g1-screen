@@ -27,6 +27,13 @@ import subprocess
 import sys
 import time
 
+# On a Mac, the native helper (g1-mac, built by the app's installer) does the job: ScreenCaptureKit is
+# faster, sends frames only on change, and is the capture API macOS supports. G1_PYTHON=1 keeps Python.
+if platform.system() == "Darwin" and not os.environ.get("G1_PYTHON") and shutil.which("g1-mac"):
+    native = shutil.which("g1-mac")
+    rest = [a for a in sys.argv[1:] if a != "--check"]
+    os.execv(native, [native, "check"] if "--check" in sys.argv else [native, "screen", *rest])
+
 # Over SSH on Linux there is no DISPLAY: use the desktop's (an X11 session; Wayland can't be captured).
 if platform.system() == "Linux" and not os.environ.get("DISPLAY"):
     os.environ["DISPLAY"] = ":0"

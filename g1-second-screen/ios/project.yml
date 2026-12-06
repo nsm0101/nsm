@@ -58,6 +58,7 @@ targets:
         NSBluetoothAlwaysUsageDescription: Connects to your Even Realities G1 glasses to show screens on them.
         NSCalendarsFullAccessUsageDescription: Shows your next events on the glasses' status screen.
         NSRemindersFullAccessUsageDescription: Shows today's reminders on the glasses' status screen.
-        NSLocalNetworkUsageDescription: Connects over SSH to your computer for its terminal and screen.
+        NSLocalNetworkUsageDescription: Connects over SSH to your computer for its terminal and screen, and finds Macs on your Wi-Fi.
+        NSBonjourServices: [_ssh._tcp]
         CFBundleURLTypes:
           - CFBundleURLSchemes: [g1screen]

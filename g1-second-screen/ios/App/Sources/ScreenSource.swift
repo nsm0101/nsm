@@ -17,7 +17,8 @@ final class ScreenSource: GlassesSource, ObservableObject {
     /// The whole desktop shrunk to fit (overrides window and follow). Small text is easier to read in Detail.
     @Published var fit = false { didSet { restart() } }
     private var view: String { fit ? "--whole" : window.isEmpty ? "--follow" : "--window " + shellQuote(window) }
-    var fps: Int { live ? 20 : 4 }
+    /// Low Power Mode halves Live's rate: the phone and the laptop do less, and 10 fps still follows typing.
+    var fps: Int { live ? (ProcessInfo.processInfo.isLowPowerModeEnabled ? 10 : 20) : 4 }
 
     /// Tap on the glasses steps through these views, double-tap steps back: the chosen view, then 1:1
     /// and 2× around the mouse. Changed at once through g1-screen's stdin, with no restart.

@@ -441,6 +441,7 @@ struct SettingsPanel: View {
     @EnvironmentObject var model: AppModel
     @State private var draft = Server()
     @State private var saved = false
+    @StateObject private var nearby = NearbyComputers()
 
     private var valid: Bool {
         !draft.host.trimmingCharacters(in: .whitespaces).isEmpty && !draft.user.isEmpty && (1...65535).contains(draft.port)
@@ -448,6 +449,28 @@ struct SettingsPanel: View {
 
     var body: some View {
         List {
+            if !nearby.found.isEmpty {
+                Section {
+                    ForEach(nearby.found, id: \.self) { name in
+                        let host = NearbyComputers.host(for: name)
+                        Button {
+                            draft.name = name
+                            draft.host = host
+                        } label: {
+                            HStack {
+                                Label(name, systemImage: "laptopcomputer")
+                                Spacer()
+                                if draft.host == host { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                } header: {
+                    header("On this Wi-Fi")
+                } footer: {
+                    Text("Computers with Remote Login on. Tap one, then add your user name on it.")
+                }
+            }
             Section {
                 TextField("Name", text: $draft.name)
                 TextField("Host, e.g. my-laptop (Tailscale) or 192.168.1.20", text: $draft.host)
@@ -492,7 +515,9 @@ struct SettingsPanel: View {
         .onAppear {
             draft = model.servers.first ?? Server()
             saved = model.servers.first != nil
+            nearby.start()
         }
+        .onDisappear { nearby.stop() }
     }
 }
 

@@ -36,6 +36,8 @@ It does the same job as the Android app **Vox** (prunewhip's fork, see `../READM
 ### What iOS doesn't allow (and what to use instead)
 - **No Termux** on iOS. The terminal needs a computer: laptop, home server or cloud VM. An a-Shell or iSH bridge is possible later.
 - **No direct mirroring of the phone's own screen** yet. Use a Mac instead: open **iPhone Mirroring** (macOS 15+) or AirPlay the iPhone to the Mac (AirPlay Receiver), then in Settings set the laptop screen's Window to `iPhone Mirroring`. A native ReplayKit version is on the roadmap.
+  *Untested caveat:* iPhone Mirroring locks the iPhone while it runs. G1 Screen keeps going in the background
+  while it is sending to the glasses (Bluetooth background mode), but if iOS suspends it, use AirPlay instead.
 - **No reading other apps' notifications.** Use Shortcuts automations with *Show on Glasses* instead.
 - **Hardware keyboard hotkeys** only work while the app is in the foreground. The TouchBar works all the time.
 
@@ -88,6 +90,18 @@ laptop stops capturing until it shows again.
 It drives `server/g1-input` on the computer over the same SSH connection. Moves are combined and sent at most
 60 times a second. Opening the tab puts the laptop screen on the glasses. On a Mac, also allow
 `sshd-keygen-wrapper` under System Settings → Privacy & Security → **Accessibility** (to move the mouse and type).
+
+## On a Mac
+
+- **Native helper.** On a Mac with Xcode's command line tools (`xcode-select --install`), *Install on the
+  laptop* also builds `g1-mac` from `server/g1-mac.swift` with the Mac's own `swiftc`. `g1-screen` and
+  `g1-input` hand over to it, so the app is unchanged. It captures with ScreenCaptureKit (the API macOS
+  supports, sending frames only when the screen changes, following the mouse in the capture itself) and
+  drives the pointer with CGEvent; no Python packages are needed. Set `G1_PYTHON=1` to use the Python path.
+- **Find the Mac.** Settings lists computers on the same Wi-Fi with Remote Login on: tap one, add your user
+  name. If the Mac refuses the connection, the checklist says to turn on Remote Login.
+- **Permissions** are asked for once, for `sshd-keygen-wrapper`: Screen Recording and Accessibility.
+- **Low Power Mode** on the iPhone lowers Live from 20 to 10 fps.
 
 ## Staying connected
 
@@ -166,6 +180,7 @@ Keep patient details out of alerts.
 | `App/Sources/*Source.swift` | The screens |
 | `server/g1-screen` | Laptop helper: desktop → grey PNG stream on stdout |
 | `server/g1-input` | Laptop helper: the phone's touchpad and keyboard (mouse moves, clicks, scrolling, typing) |
+| `server/g1-mac.swift` | Native macOS helper (ScreenCaptureKit, CGEvent), built on the Mac by the installer |
 | `server/g1-notify` | Laptop helper: one-line alerts for the glasses (scripts, Claude Code hooks) |
 | `project.yml` | XcodeGen spec. Dependencies: Citadel (SSH, MIT), SwiftTerm (terminal emulator, MIT), SwiftNIO |
 

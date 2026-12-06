@@ -16,6 +16,12 @@ import subprocess
 import sys
 import time
 
+import platform
+import shutil
+
+if platform.system() == "Darwin" and not os.environ.get("G1_PYTHON") and shutil.which("g1-mac"):
+    os.execv(shutil.which("g1-mac"), [shutil.which("g1-mac"), "input"])  # the native helper, if built
+
 try:
     import Quartz as Q  # macOS
 except ImportError:

@@ -1,4 +1,5 @@
 import Citadel
+import Network
 import NIOCore
 import SwiftUI
 
@@ -19,6 +20,9 @@ final class ComputerSetup: ObservableObject {
     @Published private(set) var log = ""
 
     static let helperNames = ["g1-screen", "g1-input", "g1-notify"]
+    /// On a Mac the installer also builds this native helper (ScreenCaptureKit + CGEvent) with the Mac's own
+    /// swiftc, and g1-screen / g1-input hand over to it. Without Xcode's command line tools, Python does the job.
+    static let native = "g1-mac.swift"
     private var mac = false
 
     var computerReady: Bool { [login, helpers, screen, input].allSatisfy(\.ok) }
@@ -33,6 +37,8 @@ final class ComputerSetup: ObservableObject {
             let text = error.localizedDescription
             login = .problem(text.localizedCaseInsensitiveContains("auth")
                              ? "The computer refused this phone's key: add it to ~/.ssh/authorized_keys."
+                             : text.localizedCaseInsensitiveContains("refused")
+                             ? "\(s.host) isn't accepting SSH. On a Mac: System Settings → General → Sharing → turn on Remote Login."
                              : "Can't reach \(s.host): \(text)")
             helpers = .unknown; screen = .unknown; input = .unknown
             return
@@ -80,9 +86,16 @@ final class ComputerSetup: ObservableObject {
             cmd += "python3 -c \"import base64,sys;open(sys.argv[1],'wb').write(base64.b64decode(sys.argv[2]))\" "
                 + "~/.local/bin/\(name) \(data.base64EncodedString()) && chmod +x ~/.local/bin/\(name) && echo 'installed \(name)'; "
         }
-        cmd += "P='mss pillow'; [ \"$(uname)\" = Darwin ] && P=\"$P pyobjc-framework-Quartz pyobjc-framework-ApplicationServices\"; "
+        if let url = Bundle.main.url(forResource: Self.native, withExtension: nil), let data = try? Data(contentsOf: url) {
+            cmd += "if [ \"$(uname)\" = Darwin ] && xcode-select -p >/dev/null 2>&1; then mkdir -p ~/.local/share/g1 && "
+                + "python3 -c \"import base64,sys;open(sys.argv[1],'wb').write(base64.b64decode(sys.argv[2]))\" "
+                + "~/.local/share/g1/g1-mac.swift \(data.base64EncodedString()) && "
+                + "swiftc -O -o ~/.local/bin/g1-mac ~/.local/share/g1/g1-mac.swift 2>&1 && echo 'built g1-mac (native)'; fi; "
+        }
+        // The Python packages are only needed where g1-mac isn't: Linux, or a Mac without the command line tools.
+        cmd += "if ! command -v g1-mac >/dev/null; then P='mss pillow'; [ \"$(uname)\" = Darwin ] && P=\"$P pyobjc-framework-Quartz pyobjc-framework-ApplicationServices\"; "
             + "python3 -m pip install --user -q $P 2>&1 || python3 -m pip install --user --break-system-packages -q $P 2>&1; "
-            + "echo 'packages: done'; true"
+            + "echo 'packages: done'; fi; true"
         do {
             let client = try await SSHHub.shared.client(for: s)
             log = String(buffer: try await client.executeCommand("export \(Server.path); \(cmd)", mergeStreams: true))
@@ -90,6 +103,36 @@ final class ComputerSetup: ObservableObject {
             log = error.localizedDescription
         }
         await check(s)
+    }
+}
+
+/// Computers on this Wi-Fi with Remote Login on (Bonjour `_ssh._tcp`), so adding the Mac is one tap.
+@MainActor
+final class NearbyComputers: ObservableObject {
+    @Published private(set) var found: [String] = []
+    private var browser: NWBrowser?
+
+    func start() {
+        guard browser == nil else { return }
+        let b = NWBrowser(for: .bonjour(type: "_ssh._tcp", domain: nil), using: .tcp)
+        b.browseResultsChangedHandler = { results, _ in
+            let names = results.compactMap { r -> String? in
+                if case .service(let name, _, _, _) = r.endpoint { return name } else { return nil }
+            }
+            Task { @MainActor in self.found = Array(Set(names)).sorted() }
+        }
+        b.start(queue: .main)
+        browser = b
+    }
+
+    func stop() { browser?.cancel(); browser = nil }
+
+    /// The address to use for a found computer: the service's name resolves on the local network.
+    /// macOS names its SSH service after the computer, e.g. "Sam's MacBook Air", and its .local host name
+    /// is the same with spaces as hyphens and other punctuation dropped.
+    static func host(for name: String) -> String {
+        let kept = name.map { $0 == " " ? "-" : $0 }.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+        return String(kept) + ".local"
     }
 }
 
