@@ -20,6 +20,7 @@ For offline play, open `dist/Doozies-Doghouse.html` directly in a browser.
 ## Edit and revise
 
 - `dist/index.html`: page structure.
+- `dist/cast.js`: character portraits, names, and room definitions.
 - `dist/world.js`, `dist/activities.js`, `dist/game.js`: scene, activities, and game logic.
 - `dist/style.css`, `dist/activities.css`: styling.
 - `dist/front.jpg`, `dist/back.jpg`: original doghouse drawings.
@@ -43,4 +44,25 @@ there is a separate Sites deployment from the `DOGHOUSE/` project directory.
 ## Source baseline
 
 Imported on 2026-12-05 from the original Sites source repository at commit
-`90bb7971d88f80ed26d6cd3fde8a12ccc2b48e0b`. Game files were imported unchanged.
+`90bb7971d88f80ed26d6cd3fde8a12ccc2b48e0b`. The initial import preserved game files unchanged; subsequent revisions are documented
+in `CHANGELOG.md`.
+
+## Performance verification
+
+The renderer keeps at most two recent stationary scene/host pairs and two player meshes,
+reuses geometry across front/back views, and renders only while something changes.
+Software rendering uses a maximum 720×540 backing canvas. Backgrounding pauses
+scene animation and activity cues; WebGL resources are rebuilt after context loss.
+
+See `tests/PERFORMANCE.md` for measurements and limitations. To run the browser
+regression suite, start the local server above, install Playwright in a temporary
+location, and run:
+
+```sh
+npm install --prefix /tmp/doghouse-qa playwright
+NODE_PATH=/tmp/doghouse-qa/node_modules node DOGHOUSE/tests/browser.cjs
+```
+
+Use `npx --prefix /tmp/doghouse-qa playwright install chromium` if a Playwright
+browser is not installed, or set `CHROME_PATH` to an existing Chrome executable.
+Set `DOGHOUSE_SCREENSHOTS` to an output directory to save phone/tablet captures.

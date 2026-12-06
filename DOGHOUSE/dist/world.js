@@ -7,11 +7,13 @@
   const fern='#54866a', teal='#437c75', bark='#986244', plum='#8060a0', cream='#ffe4ac', ink='#493e43', red='#d75f48';
   const roomColors=['#e8b27d','#91c69e','#f5bbab','#a493ca','#84b4ae','#9e9ac7','#85c9ce','#8fa8ca'];
   const accents=['#5daaa0','#e5b764','#8ac8c0','#e8a7bd','#da9c72','#e1c381','#e8a3ae','#94cbcd'];
-  let transform=null, hostBatch=null, idleTimer=0;
-  const reduceMotion=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let transform=null, hostBatch=null;
   let mesh=[], batch, group='', pickCallback=()=>{}, view='front', room=0;
   let yaw=.42, goalYaw=yaw, pitch=.30, zoom=1, width=1,height=1, scale=1,cx=0,cy=0, targetY=0;
   let avatar={x:-.75,z:1.55},dest={...avatar}, rideState=null, raf=0, last=0, invalid=true, dynamic;
+  let layoutDirty=true, contextLost=false, hiddenAt=null;
+  // Bound retained geometry on mobile: the two most recent scenes and two player meshes.
+  const sceneCache=new Map(), playerCache=new Map();
   let gl=null,ctx=null,program=null,attr={},uniform={}, buffer=null;
   const colorCache=new Map();
   function rgb(hex){
@@ -464,26 +466,47 @@
     if(i===0)tagged('doozie',()=>doozie(-.63,.045,-.63,.96));
   }
   function buildMeshes(){
-    mesh=[];group='';if(view==='room')interior(room);else tower();
-    batch=pack(mesh);mesh=[];invalid=true;
+    const key=view==='room'?'room'+room:'outside';
+    if(sceneCache.has(key)){
+      batch=sceneCache.get(key).scene;sceneCache.delete(key);
+    }else{
+      mesh=[];group='';if(view==='room')interior(room);else tower();
+      batch=pack(mesh);mesh=[];
+    }
+    sceneCache.set(key,{scene:batch,host:hostBatch});
+    if(sceneCache.size>2){
+      const oldest=sceneCache.keys().next().value;
+      const entry=sceneCache.get(oldest);clearBatch(entry.scene);clearBatch(entry.host);sceneCache.delete(oldest);
+    }
+    invalid=true;
   }
   function pack(faces){
-    const data=[];
-    faces.forEach(f=>{for(let i=1;i<f.p.length-1;i++)for(const p of [f.p[0],f.p[i],f.p[i+1]]) data.push(...p,...f.c);});
-    let handle=null;
-    if(gl){handle=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,handle);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);}
-    return {faces,handle,count:data.length/6};
+    // Software rendering uses faces directly; do not allocate a GPU vertex array there.
+    let handle=null,count=0;
+    if(gl){
+      for(const f of faces)count+=(f.p.length-2)*3;
+      const data=new Float32Array(count*6);let at=0;
+      for(const f of faces)for(let i=1;i<f.p.length-1;i++){
+        for(let j=0;j<3;j++){
+          const p=f.p[j===0?0:i+j-1];
+          data[at++]=p[0];data[at++]=p[1];data[at++]=p[2];
+          data[at++]=f.c[0];data[at++]=f.c[1];data[at++]=f.c[2];
+        }
+      }
+      handle=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,handle);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+    }
+    return {faces,handle,count};
   }
   function clearBatch(b){if(gl&&b&&b.handle)gl.deleteBuffer(b.handle);}
-  function rebuild(){clearBatch(batch);buildMeshes();request();}
+  function rebuild(){buildMeshes();request();}
   function initGL(){
     try{gl=canvas.getContext('webgl',{alpha:true,antialias:true,depth:true,premultipliedAlpha:true,preserveDrawingBuffer:false});}catch(e){}
     if(!gl){ctx=canvas.getContext('2d');return;}
     const make=(type,src)=>{let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);return s};
     const vs=make(gl.VERTEX_SHADER,'attribute vec3 pos;attribute vec3 col;varying vec3 color;uniform vec2 size;uniform vec2 center;uniform vec4 rot;uniform vec3 offset;uniform float mag;void main(){vec3 p=pos+offset;float d=p.x*rot.x+p.z*rot.y;float x=p.x*rot.y-p.z*rot.x;float y=p.y*rot.w-d*rot.z;gl_Position=vec4((x*mag+center.x)*2.0/size.x-1.0,(y*mag-center.y)*2.0/size.y+1.0,-(d*rot.w+p.y*rot.z)*.045,1.0);color=col;}');
     const fs=make(gl.FRAGMENT_SHADER,'precision mediump float;varying vec3 color;void main(){gl_FragColor=vec4(color,1.0);}');
-    program=gl.createProgram();gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);gl.useProgram(program);
-    for(const key of ['pos','col'])attr[key]=gl.getAttribLocation(program,key);
+    program=gl.createProgram();gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);gl.useProgram(program);gl.deleteShader(vs);gl.deleteShader(fs);
+    for(const key of ['pos','col']){attr[key]=gl.getAttribLocation(program,key);gl.enableVertexAttribArray(attr[key]);}
     for(const key of ['size','center','rot','offset','mag'])uniform[key]=gl.getUniformLocation(program,key);
     gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.clearColor(0,0,0,0);
   }
@@ -502,14 +525,16 @@
     canvas.style.backgroundImage='url('+bg.toDataURL()+')';canvas.style.backgroundSize='100% 100%';
   }
   function measure(){
+    if(!layoutDirty)return;
     const r=canvas.getBoundingClientRect();if(r.width<=1||r.height<=1)return;
+    layoutDirty=false;
     const W=Math.round(r.width),H=Math.round(r.height);
-    if(W!==width||H!==height){width=W;height=H;const dpr=gl?Math.min(window.devicePixelRatio||1,1.35,1400/W,1050/H):Math.min(1,960/W,700/H);canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);if(gl)gl.viewport(0,0,canvas.width,canvas.height);scenery();}
+    if(W!==width||H!==height){width=W;height=H;const dpr=gl?Math.min(window.devicePixelRatio||1,1.35,1400/W,1050/H):Math.min(1,720/W,540/H);canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);if(gl)gl.viewport(0,0,canvas.width,canvas.height);scenery();}
     const isRoom=view==='room';scale=Math.min(width/(isRoom?8.25:14.2),height/(isRoom?5.82:10.9))*zoom;
     cx=width*.50;cy=height*.50+(isRoom?.94:2.72)*scale;
   }
-  function project(p,off=[0,0,0]){
-    const x=p[0]+off[0],y=p[1]+off[1],z=p[2]+off[2],si=Math.sin(yaw),co=Math.cos(yaw),d=x*si+z*co,sp=Math.sin(pitch),cp=Math.cos(pitch);
+  function project(p,off,rotation){
+    const [si,co,sp,cp]=rotation,x=p[0]+off[0],y=p[1]+off[1],z=p[2]+off[2],d=x*si+z*co;
     return [cx+(x*co-z*si)*scale,cy-(y*cp-d*sp)*scale,d*cp+y*sp];
   }
   function liftY(t){
@@ -519,10 +544,19 @@
   }
   function activeParts(t){
     const off=view==='room'?[avatar.x,0,avatar.z]:[0,liftY(t),0],parts=[[batch,[0,0,0]],[dynamic,off]];
-    if(hostBatch){const motion=reduceMotion?0:(1+Math.sin(t*.0028+room))*.032;parts.push([hostBatch,[1.10,.06+motion,.26]]);}return parts;
+    // Keep hosts still at rest instead of waking the entire renderer for a tiny bob.
+    if(hostBatch)parts.push([hostBatch,[1.10,.06,.26]]);return parts;
   }
   function buildDynamic(){
-    clearBatch(dynamic);mesh=[];
+    hostBatch=null;
+    if(view==='room'){
+      const cached=sceneCache.get('room'+room);
+      if(cached)hostBatch=cached.host;
+      else{mesh=[];group='';tagged('dog',()=>host(room,0,0,0,1.14));hostBatch=pack(mesh);mesh=[];}
+    }
+    const key=view==='room'?'room':'outside';
+    if(playerCache.has(key)){dynamic=playerCache.get(key);return;}
+    mesh=[];group='';
     if(view==='room'){
       // Puggie Paws is the explorer in every room.
       puggie(0,.09,0,.79);
@@ -532,8 +566,7 @@
       box(0,.48,-1.64,.79,.14,.09,'#e2b778');box(0,.22,-1.64,.79,.08,.09,'#e2b778');
       puggie(0,.11,-1.3,.52,PI);
     });
-    dynamic=pack(mesh);mesh=[];clearBatch(hostBatch);hostBatch=null;
-    if(view==='room'){tagged('dog',()=>host(room,0,0,0,1.14));hostBatch=pack(mesh);mesh=[];}
+    dynamic=pack(mesh);playerCache.set(key,dynamic);mesh=[];
   }
   // Keep a depth-tested copy of the stationary set for devices without hardware 3-D.
   // The lift and player can move without re-rasterizing the house.
@@ -589,13 +622,14 @@
     const parts=activeParts(t);
     if(gl){
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform2f(uniform.size,width,height);gl.uniform2f(uniform.center,cx,cy);gl.uniform4f(uniform.rot,Math.sin(yaw),Math.cos(yaw),Math.sin(pitch),Math.cos(pitch));gl.uniform1f(uniform.mag,scale);
-      for(const [part,off] of parts){gl.bindBuffer(gl.ARRAY_BUFFER,part.handle);gl.enableVertexAttribArray(attr.pos);gl.enableVertexAttribArray(attr.col);gl.vertexAttribPointer(attr.pos,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(attr.col,3,gl.FLOAT,false,24,12);gl.uniform3f(uniform.offset,...off);gl.drawArrays(gl.TRIANGLES,0,part.count);}
+      for(const [part,off] of parts){gl.bindBuffer(gl.ARRAY_BUFFER,part.handle);gl.vertexAttribPointer(attr.pos,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(attr.col,3,gl.FLOAT,false,24,12);gl.uniform3f(uniform.offset,...off);gl.drawArrays(gl.TRIANGLES,0,part.count);}
     }else if(ctx){
       paintSoftware(parts);
     }
   }
   function frame(t){
-    raf=0;const dt=Math.min(.06,Math.max(.001,(t-last)/1000));last=t;
+    raf=0;if(contextLost||document.hidden)return;
+    const dt=Math.min(.06,Math.max(.001,(t-last)/1000));last=t;
     const diff=goalYaw-yaw; yaw+=diff*(1-Math.exp(-dt*10));
     if(Math.abs(diff)<.002)yaw=goalYaw;
     const dx=dest.x-avatar.x,dz=dest.z-avatar.z,dist=Math.hypot(dx,dz);
@@ -605,10 +639,10 @@
       let cb=rideState.done;rideState=null;if(cb)cb();
     }
     if(rideState||Math.abs(goalYaw-yaw)>.001||dist>.005||invalid)request();
-    else if(hostBatch&&!reduceMotion&&!document.hidden){clearTimeout(idleTimer);idleTimer=setTimeout(request,gl?110:280);}
   }
-  function request(){if(!raf)raf=requestAnimationFrame(frame);}
+  function request(){invalid=true;if(!raf&&!contextLost&&!document.hidden)raf=requestAnimationFrame(frame);}
   function set(v,i){
+    layoutDirty=true;
     view=['front','back','room'].includes(v)?v:'front';room=clamp(Math.floor(Number(i)||0),0,7);
     if(rideState)rideState=null;
     yaw=goalYaw=view==='back'?PI+.33:view==='room'?.31:.42;
@@ -628,9 +662,13 @@
   function walk(dx,dz){if(view!=='room'||!Number.isFinite(dx)||!Number.isFinite(dz))return;dest={x:clamp(dest.x+dx,-2.65,2.64),z:clamp(dest.z+dz,-.35,2.02)};request();}
   // Find the foremost surface under a tap, respecting walls and furniture.
   function pick(x,y){
+    measure();
     let hit='',nearest=-Infinity;
+    const rotation=[Math.sin(yaw),Math.cos(yaw),Math.sin(pitch),Math.cos(pitch)];
     for(const [part,off] of activeParts(performance.now()))for(const f of part.faces){
-      const p=f.p.map(v=>project(v,off)),a=p[0];
+      const p=f.p.map(v=>project(v,off,rotation)),a=p[0];
+      // Most faces cannot contain this tap; skip their triangle tests.
+      if(p.every(v=>v[0]<x)||p.every(v=>v[0]>x)||p.every(v=>v[1]<y)||p.every(v=>v[1]>y))continue;
       for(let i=1;i<p.length-1;i++){
         const b=p[i],c=p[i+1],d=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);if(Math.abs(d)<.01)continue;
         const u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/d;
@@ -653,11 +691,26 @@
   });
   canvas.addEventListener('pointerup',e=>{if(!drag||e.pointerId!==drag.id)return;const r=canvas.getBoundingClientRect();if(!drag.moved)pick(e.clientX-r.left,e.clientY-r.top);drag=null;});
   canvas.addEventListener('pointercancel',()=>{drag=null;});
-  window.addEventListener('resize',request);
-  if(window.ResizeObserver)new ResizeObserver(request).observe(canvas);
-  canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();});
-  canvas.addEventListener('webglcontextrestored',()=>{initGL();buildDynamic();rebuild();});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)clearTimeout(idleTimer);else request();});
-  initGL();set('front',0);
+  function resized(){layoutDirty=true;request();}
+  window.addEventListener('resize',resized);
+  if(window.ResizeObserver)new ResizeObserver(resized).observe(canvas);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){
+      hiddenAt=performance.now();drag=null;cancelAnimationFrame(raf);raf=0;
+    }else{
+      if(rideState&&hiddenAt!==null)rideState.start+=performance.now()-hiddenAt;
+      hiddenAt=null;last=performance.now();resized();
+    }
+  });
+  canvas.addEventListener('webglcontextlost',e=>{
+    e.preventDefault();contextLost=true;drag=null;cancelAnimationFrame(raf);raf=0;
+  });
+  canvas.addEventListener('webglcontextrestored',()=>{
+    // Android can discard GPU resources while another app is in front.
+    sceneCache.clear();playerCache.clear();swCache=null;
+    contextLost=false;layoutDirty=true;initGL();buildDynamic();rebuild();
+  });
+  // The host restores the saved view with World.set; avoid building the exterior twice.
+  initGL();
   window.World={set,turn,ride,walk,onPick:fn=>{pickCallback=typeof fn==='function'?fn:()=>{};}};
 })();

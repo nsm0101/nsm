@@ -29,9 +29,28 @@ window.Activities = (() => {
   function say(message) { run.message.textContent = message; }
   function later(fn, delay) {
     const owner = run;
-    const id = setTimeout(() => { owner.timers.delete(id); if (run === owner) fn(); }, delay);
-    owner.timers.add(id);
+    const task = {fn, remaining:delay, due:0, id:null};
+    owner.timers.add(task);
+    if (!document.hidden) schedule(owner, task);
   }
+  function schedule(owner, task) {
+    task.due = performance.now() + task.remaining;
+    task.id = setTimeout(() => {
+      owner.timers.delete(task);
+      if (run === owner) task.fn();
+    }, task.remaining);
+  }
+  // Keep music cues in order when Android switches apps or locks the screen.
+  document.addEventListener("visibilitychange", () => {
+    if (!run) return;
+    for (const task of run.timers) {
+      if (document.hidden && task.id !== null) {
+        clearTimeout(task.id);
+        task.remaining = Math.max(0, task.due - performance.now());
+        task.id = null;
+      } else if (!document.hidden && task.id === null) schedule(run, task);
+    }
+  });
   function sound(frequency) { if (window.playTone) window.playTone(frequency); }
   function shuffle(list) {
     for (let i = list.length - 1; i > 0; --i) {
@@ -82,7 +101,7 @@ window.Activities = (() => {
   }
   function stop() {
     if (!run) return;
-    run.timers.forEach(clearTimeout);
+    run.timers.forEach(task => clearTimeout(task.id));
     run.root.remove();
     run = null;
   }

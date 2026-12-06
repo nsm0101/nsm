@@ -46,7 +46,8 @@ try {
 let dialog='',busy=false,timer,audio,opener,storageFailed=false;
 function persist(){try{localStorage.setItem(key,JSON.stringify(save))}catch{if(!storageFailed){storageFailed=true;toast('Progress will last for this visit.')}}}
 function toast(t){$('toast').textContent=t;$('toast').className='show';clearTimeout(timer);timer=setTimeout(()=>$('toast').className='',2600)}
-window.playTone=(freq=520)=>{if(!save.sound)return;try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')audio.resume();let o=audio.createOscillator(),g=audio.createGain();o.frequency.value=freq;o.type='sine';g.gain.setValueAtTime(.07,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.25);o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+.26)}catch{}};
+window.playTone=(freq=520)=>{if(!save.sound||document.hidden)return;try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')audio.resume();let o=audio.createOscillator(),g=audio.createGain();o.frequency.value=freq;o.type='sine';g.gain.setValueAtTime(.07,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.25);o.connect(g);g.connect(audio.destination);o.onended=()=>{o.disconnect();g.disconnect()};o.start();o.stop(audio.currentTime+.26)}catch{}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&audio&&audio.state==='running')audio.suspend().catch(()=>{})});
 function btn(id,ico,label){$(id).innerHTML=icon(ico)+'<span>'+label+'</span>'}
 function update(){
   const {done,room,view,ready,party}=save,inside=view==='room',finished=done===total;
