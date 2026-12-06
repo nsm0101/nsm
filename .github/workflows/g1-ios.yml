@@ -32,5 +32,6 @@ jobs:
           xcodebuild -project G1Screen.xcodeproj -scheme G1Screen \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
             -skipPackagePluginValidation -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: .*(G1|Sources)|BUILD" || true
-          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 || true
+          grep -E "error|BUILD" "$RUNNER_TEMP/build.log" | sort -u | head -100 || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log" || { tail -60 "$RUNNER_TEMP/build.log"; exit 1; }

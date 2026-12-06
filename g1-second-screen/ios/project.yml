@@ -17,9 +17,9 @@ packages:
   swift-nio:
     url: https://github.com/apple/swift-nio
     from: 2.65.0
-  swift-nio-ssh:
-    url: https://github.com/apple/swift-nio-ssh
-    from: 0.8.0
+  swift-nio-ssh:                # the fork Citadel itself depends on (same identity, so one copy)
+    url: https://github.com/Wellz26/swift-nio-ssh.git
+    from: 0.3.4
 targets:
   G1Screen:
     type: application
